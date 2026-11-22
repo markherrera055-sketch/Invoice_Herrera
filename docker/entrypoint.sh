@@ -34,4 +34,15 @@ fi
 php artisan optimize:clear
 chown -R www-data:www-data storage bootstrap/cache
 
+# Laravel scheduler (Invoice Ninja reminders / recurring invoices, PCFix billing
+# reminders and integration retries). Runs every minute as www-data in the background.
+if [ "${RUN_SCHEDULER:-true}" = "true" ]; then
+    (
+        while true; do
+            su -s /bin/sh www-data -c "php /var/www/html/artisan schedule:run --no-interaction" >> /var/www/html/storage/logs/scheduler.log 2>&1
+            sleep 60
+        done
+    ) &
+fi
+
 exec "$@"

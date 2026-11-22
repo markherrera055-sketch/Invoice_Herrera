@@ -128,6 +128,11 @@ class PortalComposer
             $data[] = ['title' => ctrans('texts.credits'), 'url' => 'client.credits.index', 'icon' => 'credit-card', 'id' => 'credits'];
         }
 
+        if (config('pcfix.enabled')) {
+            // PCFix Hub billing: official receipts for every payment.
+            $data[] = ['title' => 'Official Receipts', 'url' => 'client.ops.receipts.index', 'icon' => 'file-text', 'id' => 'ops_receipts'];
+        }
+
         $data[] = ['title' => ctrans('texts.payment_methods'), 'url' => 'client.payment_methods.index', 'icon' => 'shield', 'id' => 'payment_methods'];
         $data[] = ['title' => ctrans('texts.documents'), 'url' => 'client.documents.index', 'icon' => 'download', 'id' => 'documents'];
 

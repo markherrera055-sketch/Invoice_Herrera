@@ -1,0 +1,160 @@
+<?php
+
+/**
+ * PCFix Hub billing system configuration.
+ *
+ * Invoice Ninja is the BILLING system of PCFix Hub: customer billing records,
+ * quotations and their digital approval, invoices, payments, official receipts,
+ * payment reminders and receivables monitoring.
+ *
+ * Everything else (service intake, technician assignment, repair execution,
+ * warranty, inventory, purchasing, expenses, accounting, sales reporting, HR)
+ * belongs to the other PCFix systems. They talk to billing through the REST API
+ * (/api/v1/pcfix, X-API-TOKEN) and receive billing events through the webhooks
+ * configured under "integrations" below.
+ */
+
+return [
+
+    'enabled' => env('PCFIX_ENABLED', true),
+
+    /* Billing defaults */
+    'defaults' => [
+        'labor_product_key' => env('PCFIX_LABOR_PRODUCT_KEY', 'LABOR'),
+        'labor_rate' => (float) env('PCFIX_LABOR_RATE', 500),
+        'service_fee' => (float) env('PCFIX_SERVICE_FEE', 300),
+    ],
+
+    /* Payment methods offered when recording a payment => Invoice Ninja payment type id. */
+    'payment_methods' => [
+        'cash' => ['label' => 'Cash', 'type_id' => 2],
+        'gcash' => ['label' => 'GCash', 'type_id' => 53],
+        'maya' => ['label' => 'Maya', 'type_id' => 53],
+        'bank_transfer' => ['label' => 'Bank transfer', 'type_id' => 1],
+        'check' => ['label' => 'Check', 'type_id' => 15],
+        'card' => ['label' => 'Credit / debit card', 'type_id' => 12],
+    ],
+
+    /* Official receipts */
+    'receipts' => [
+        'prefix' => env('PCFIX_RECEIPT_PREFIX', 'OR'),
+        // Email the receipt for every payment, including manual payments for which
+        // Invoice Ninja's own "payment receipt" setting is switched off.
+        'auto_email' => (bool) env('PCFIX_RECEIPT_AUTO_EMAIL', true),
+    ],
+
+    /* Multi-channel payment reminders (email reminders are Invoice Ninja's native engine). */
+    'reminders' => [
+        'interval_days' => (int) env('PCFIX_REMINDER_INTERVAL_DAYS', 7),
+        'due_soon_days' => (int) env('PCFIX_REMINDER_DUE_SOON_DAYS', 3),
+        'channels' => array_values(array_filter(array_map('trim', explode(',', (string) env('PCFIX_REMINDER_CHANNELS', 'sms,messenger'))))),
+    ],
+
+    /* SMS through Twilio. When unset, SMS is skipped and logged. */
+    'sms' => [
+        'from' => env('PCFIX_SMS_FROM'),
+        'account_sid' => env('TWILIO_ACCOUNT_SID'),
+        'auth_token' => env('TWILIO_AUTH_TOKEN'),
+    ],
+
+    /*
+     * Facebook Messenger through the Graph "Send API". The customer's Page-scoped
+     * ID (PSID) is stored in a client contact custom field.
+     */
+    'messenger' => [
+        'page_token' => env('PCFIX_MESSENGER_PAGE_TOKEN'),
+        'graph_version' => env('PCFIX_MESSENGER_GRAPH_VERSION', 'v19.0'),
+        'psid_field' => env('PCFIX_MESSENGER_PSID_FIELD', 'custom_value4'),
+        'tag' => env('PCFIX_MESSENGER_TAG', 'POST_PURCHASE_UPDATE'),
+    ],
+
+    /*
+     * Integration with the other PCFix systems.
+     *
+     * Each target receives the events it subscribes to as a signed JSON POST
+     * (header X-PCFix-Signature: sha256=<HMAC of the body with the secret>).
+     * Failed deliveries are retried with back-off by `php artisan pcfix:integrations`.
+     */
+    'integrations' => [
+        'secret' => env('PCFIX_WEBHOOK_SECRET'),
+        'deliver_immediately' => (bool) env('PCFIX_WEBHOOK_DELIVER_IMMEDIATELY', true),
+        'timeout' => (int) env('PCFIX_WEBHOOK_TIMEOUT', 5),
+        'max_attempts' => 6,
+        'targets' => [
+            'service' => [
+                'label' => 'Service / repair management system',
+                'url' => env('PCFIX_SERVICE_WEBHOOK_URL'),
+                'events' => ['quote.*', 'invoice.*', 'payment.*', 'job.*'],
+            ],
+            'accounting' => [
+                'label' => 'Accounting system (Akaunting)',
+                'url' => env('PCFIX_ACCOUNTING_WEBHOOK_URL'),
+                'events' => ['customer.*', 'invoice.*', 'payment.*', 'receipt.*'],
+            ],
+            'sales' => [
+                'label' => 'Sales system',
+                'url' => env('PCFIX_SALES_WEBHOOK_URL'),
+                'events' => ['customer.*', 'invoice.*', 'payment.*'],
+            ],
+        ],
+    ],
+
+    /* External systems that may own billing jobs (external_system values). */
+    'external_systems' => ['service', 'ordering', 'sales', 'manual'],
+
+    /* ---------------- Role based access control ---------------- */
+
+    'abilities' => [
+        'dashboard.view' => 'View billing dashboard',
+        'customers.view' => 'View customer billing accounts',
+        'customers.manage' => 'Register customers (validated, duplicate-checked)',
+        'quotes.manage' => 'Open billing jobs; prepare, send and revise quotations',
+        'templates.manage' => 'Manage standardized quotation templates',
+        'invoices.generate' => 'Generate invoices for completed services',
+        'billing.view' => 'View invoices, payment monitoring and receivables',
+        'payments.record' => 'Record payments and issue official receipts',
+        'reminders.send' => 'Send payment reminders',
+        'integrations.view' => 'View integration events and the API reference',
+        'integrations.manage' => 'Retry integration deliveries',
+        'admin.users' => 'Assign billing roles',
+        'audit.view' => 'View audit log',
+    ],
+
+    'roles' => [
+        'administrator' => [
+            'label' => 'Billing Administrator',
+            'abilities' => ['*'],
+        ],
+        'billing_staff' => [
+            'label' => 'Billing Staff',
+            'abilities' => [
+                'dashboard.view', 'customers.view', 'customers.manage', 'quotes.manage', 'templates.manage',
+                'invoices.generate', 'billing.view', 'payments.record', 'reminders.send', 'integrations.view',
+                'integrations.manage',
+            ],
+        ],
+        'cashier' => [
+            'label' => 'Cashier',
+            'abilities' => ['dashboard.view', 'customers.view', 'billing.view', 'payments.record', 'reminders.send'],
+        ],
+        'service_desk' => [
+            'label' => 'Service Desk (quotations)',
+            'abilities' => ['dashboard.view', 'customers.view', 'customers.manage', 'quotes.manage', 'billing.view'],
+        ],
+        'management' => [
+            'label' => 'Management (read only)',
+            'abilities' => ['dashboard.view', 'customers.view', 'billing.view', 'integrations.view', 'audit.view'],
+        ],
+    ],
+
+    /*
+     * Invoice Ninja native permissions merged (never removed) when a role is
+     * assigned from the billing console, so the main admin app matches.
+     */
+    'native_permissions' => [
+        'billing_staff' => ['view_client', 'create_client', 'edit_client', 'view_quote', 'create_quote', 'edit_quote', 'view_invoice', 'create_invoice', 'edit_invoice', 'view_payment', 'create_payment', 'edit_payment', 'view_product', 'view_reports'],
+        'cashier' => ['view_client', 'view_invoice', 'view_payment', 'create_payment'],
+        'service_desk' => ['view_client', 'create_client', 'edit_client', 'view_quote', 'create_quote', 'edit_quote', 'view_product'],
+        'management' => ['view_client', 'view_invoice', 'view_quote', 'view_payment', 'view_reports', 'view_dashboard'],
+    ],
+];
