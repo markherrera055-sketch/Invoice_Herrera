@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex, nofollow">
-    <title>Sign in · PCFix Hub Operations</title>
+    <title>Sign in · PCFix Billing</title>
     <link rel="stylesheet" href="{{ asset('css/pcfix-ops.css') }}?v=1">
 </head>
 <body>
@@ -12,7 +12,7 @@
     <div class="auth-card">
         <div class="brand" style="color:var(--text);justify-content:center;margin-bottom:12px">
             <span class="brand-mark" aria-hidden="true">PC</span>
-            <span>PCFix Hub<small style="color:var(--muted)">Operations Console</small></span>
+            <span>PCFix Billing<small style="color:var(--muted)">Billing Console (Invoice Ninja)</small></span>
         </div>
         <div class="card">
             <div class="card-body">

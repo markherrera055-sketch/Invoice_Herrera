@@ -135,8 +135,8 @@ class QuoteService
             $contact = $this->quote->invitations->first()->contact;
         }
 
-        // PCFix Hub: repair-job quotes are invoiced only after the repair is completed and verified
-        // (InvoiceGenerator), so they are never auto-converted at approval time.
+        // PCFix Hub billing: quotes linked to a billing job are invoiced when the service is
+        // completed (InvoiceGenerator), so they are never auto-converted at approval time.
         if ($this->quote->client->getSetting('auto_convert_quote') && ! \App\Services\Ops\InvoiceGenerator::defersInvoicing($this->quote)) {
             $this->convertToInvoice();
 

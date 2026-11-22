@@ -9,7 +9,7 @@ use App\Models\User;
 use Illuminate\Support\Collection;
 
 /**
- * Resolves PCFix operations abilities for a company user.
+ * Resolves PCFix billing abilities for a company user.
  *
  * Invoice Ninja owners/admins hold every ability. Everyone else gets the
  * abilities of their `company_user.ops_role`. Users without a role get none.
@@ -99,7 +99,7 @@ class OpsAccess
             return 'Administrator (IN admin)';
         }
 
-        return config('pcfix.roles.' . $cu->ops_role . '.label', 'No operations role');
+        return config('pcfix.roles.' . $cu->ops_role . '.label', 'No billing role');
     }
 
     /**
@@ -118,11 +118,5 @@ class OpsAccess
             ->filter(fn (CompanyUser $cu) => $cu->user && ! $cu->user->trashed() && self::can($cu, $ability))
             ->map(fn (CompanyUser $cu) => $cu->user)
             ->values();
-    }
-
-    /** Technician-only users may only see jobs assigned to them. */
-    public static function isRestrictedToAssigned(?User $user): bool
-    {
-        return ! self::userCan($user, 'repair_jobs.view_all');
     }
 }

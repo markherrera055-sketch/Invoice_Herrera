@@ -4,37 +4,23 @@
     $is = fn (...$patterns) => request()->routeIs(...$patterns) ? 'active' : '';
     $nav = [
         'Overview' => [
-            ['Dashboard', 'ops.dashboard', 'ops.dashboard', 'dashboard.view'],
+            ['Billing Dashboard', 'ops.dashboard', 'ops.dashboard', 'dashboard.view'],
         ],
         'Customers' => [
-            ['Customer List', 'ops.customers.index', 'ops.customers.*', 'service_requests.view'],
-            ['Service Requests', 'ops.service_requests.index', 'ops.service_requests.*', 'service_requests.view'],
+            ['Customer Accounts', 'ops.customers.index', ['ops.customers.index', 'ops.customers.show'], 'customers.view'],
+            ['Register Customer', 'ops.customers.create', 'ops.customers.create', 'customers.manage'],
         ],
-        'Repair Management' => [
-            [$can('repair_jobs.view_all') ? 'Repair Jobs' : 'My Repair Jobs', 'ops.repair_jobs.index', ['ops.repair_jobs.index', 'ops.repair_jobs.show'], ['repair_jobs.view_all', 'repair_jobs.work']],
-            ['Technician Assignments', 'ops.technicians.index', 'ops.technicians.*', 'repair_jobs.view_all'],
-            ['Repair History', 'ops.repair_jobs.history', 'ops.repair_jobs.history', ['repair_jobs.view_all', 'repair_jobs.work']],
+        'Quotations' => [
+            ['Billing Jobs', 'ops.jobs.index', 'ops.jobs.*', 'billing.view'],
+            ['Quotation Templates', 'ops.templates.index', 'ops.templates.*', 'templates.manage'],
         ],
-        'Sales & Billing' => [
-            ['Billing & Payments', 'ops.billing.index', 'ops.billing.*', 'billing.view'],
+        'Invoices & Payments' => [
+            ['Payment Monitoring', 'ops.billing.index', 'ops.billing.*', 'billing.view'],
+            ['Official Receipts', 'ops.receipts.index', 'ops.receipts.*', 'billing.view'],
         ],
-        'Warranty' => [
-            ['Warranty Records', 'ops.warranty.index', ['ops.warranty.index', 'ops.warranty.show', 'ops.warranty.check'], 'warranty.view'],
-            ['Warranty Claims', 'ops.warranty.claims.index', 'ops.warranty.claims.*', 'warranty.view'],
-        ],
-        'Inventory' => [
-            ['Inventory Items', 'ops.inventory.index', ['ops.inventory.index', 'ops.inventory.show', 'ops.inventory.create', 'ops.inventory.edit'], 'inventory.view'],
-            ['Stock Movements', 'ops.inventory.movements', 'ops.inventory.movements', 'inventory.view'],
-            ['Low Stock', 'ops.inventory.low', 'ops.inventory.low', 'inventory.view'],
-        ],
-        'Procurement' => [
-            ['Suppliers', 'ops.suppliers.index', 'ops.suppliers.*', 'suppliers.manage'],
-            ['Purchase Requests', 'ops.purchase_requests.index', 'ops.purchase_requests.*', ['purchase_requests.create', 'purchase_requests.approve', 'purchase_requests.receive']],
-            ['Purchase Records', 'ops.purchase_orders.index', 'ops.purchase_orders.*', 'purchase_requests.receive'],
-        ],
-        'Finance' => [
-            ['Expenses', 'ops.finance.expenses', 'ops.finance.expenses', 'expenses.manage'],
-            ['Financial Reports', 'ops.finance.reports', 'ops.finance.reports', 'reports.financial'],
+        'Integration' => [
+            ['Integration Events', 'ops.integrations.index', ['ops.integrations.index', 'ops.integrations.show'], 'integrations.view'],
+            ['API Reference', 'ops.integrations.api', 'ops.integrations.api', 'integrations.view'],
         ],
         'Administration' => [
             ['Users & Roles', 'ops.admin.users', 'ops.admin.users', 'admin.users'],
@@ -50,7 +36,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <meta name="robots" content="noindex, nofollow">
-    <title>@yield('title', 'Operations') · PCFix Hub</title>
+    <title>@yield('title', 'Billing') · PCFix Billing</title>
     <link rel="stylesheet" href="{{ asset('css/pcfix-ops.css') }}?v=1">
 </head>
 <body>
@@ -59,7 +45,7 @@
     <aside class="sidebar" aria-label="Main navigation">
         <div class="brand">
             <span class="brand-mark" aria-hidden="true">PC</span>
-            <span>PCFix Hub<small>{{ $opsCompany->present()->name() }}</small></span>
+            <span>PCFix Billing<small>{{ $opsCompany->present()->name() }}</small></span>
         </div>
         <nav class="nav">
             @foreach ($nav as $group => $items)
@@ -83,9 +69,12 @@
     <div class="main">
         <header class="topbar">
             <label for="nav-toggle" class="btn btn-sm menu-toggle" aria-label="Open menu">☰</label>
-            <form method="GET" action="{{ route('ops.repair_jobs.history') }}" class="no-print" role="search" style="flex:0 1 320px">
-                <input type="search" name="q" placeholder="Search job, customer, serial…" aria-label="Search repair history">
+            @if (in_array('billing.view', $opsAbilities ?? [], true))
+            <form method="GET" action="{{ route('ops.billing.index') }}" class="no-print" role="search" style="flex:0 1 320px">
+                <input type="hidden" name="bucket" value="unpaid">
+                <input type="search" name="q" placeholder="Search invoice no., job ref, customer…" aria-label="Search open invoices">
             </form>
+            @endif
             <div class="spacer"></div>
             @if (($opsCompanies ?? collect())->count() > 1)
                 <form method="POST" action="{{ route('ops.company.switch') }}">

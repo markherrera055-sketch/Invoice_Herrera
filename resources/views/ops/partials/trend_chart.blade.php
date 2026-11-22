@@ -1,14 +1,16 @@
 {{--
-    Grouped bar chart: revenue (series 1) vs expenses (series 2) per period.
-    Props: $trend = [['label','revenue','expenses'], ...]
+    Grouped bar chart: two series per period (billing: invoiced vs collected).
+    Props: $trend = [['label','a','b'], ...], $labelA, $labelB
     One y-axis, recessive grid, 2px gap between bars, 4px rounded data ends,
     per-column hover tooltip, legend + data table fallback.
 --}}
 @php
     use App\Services\Ops\OpsUi;
     $rows = $trend ?? [];
+    $labelA = $labelA ?? 'Invoiced';
+    $labelB = $labelB ?? 'Collected (payments received)';
     $n = max(count($rows), 1);
-    $max = max(1, collect($rows)->flatMap(fn ($r) => [$r['revenue'], $r['expenses']])->max() ?? 1);
+    $max = max(1, collect($rows)->flatMap(fn ($r) => [$r['a'], $r['b']])->max() ?? 1);
     // nice ceiling
     $mag = pow(10, floor(log10($max)));
     $ceil = ceil($max / $mag) * $mag;
@@ -20,13 +22,13 @@
     $y = fn ($v) => $padT + $plotH - ($v / $ceil) * $plotH;
 @endphp
 <div class="legend" style="margin-bottom:8px">
-    <span><i style="background:var(--series-1)"></i>Revenue (payments received)</span>
-    <span><i style="background:var(--series-2)"></i>Expenses</span>
+    <span><i style="background:var(--series-1)"></i>{{ $labelA }}</span>
+    <span><i style="background:var(--series-2)"></i>{{ $labelB }}</span>
 </div>
-@if (! count($rows) || collect($rows)->every(fn ($r) => $r['revenue'] == 0 && $r['expenses'] == 0))
-    <div class="empty">No payments or expenses in this period.</div>
+@if (! count($rows) || collect($rows)->every(fn ($r) => $r['a'] == 0 && $r['b'] == 0))
+    <div class="empty">No invoices or payments in this period.</div>
 @else
-<svg class="chart" viewBox="0 0 {{ $W }} {{ $H }}" role="img" aria-label="Revenue and expenses by period">
+<svg class="chart" viewBox="0 0 {{ $W }} {{ $H }}" role="img" aria-label="{{ $labelA }} and {{ $labelB }} by period">
     @for ($i = 0; $i <= 4; $i++)
         @php $v = $ceil * $i / 4; $yy = $y($v); @endphp
         <line class="grid-line" x1="{{ $padL }}" x2="{{ $W - $padR }}" y1="{{ $yy }}" y2="{{ $yy }}"></line>
@@ -37,8 +39,8 @@
         @php
             $cx = $padL + $colW * $i + $colW / 2;
             $x1 = $cx - $barW - 1; $x2 = $cx + 1;
-            $h1 = $plotH * $r['revenue'] / $ceil; $h2 = $plotH * $r['expenses'] / $ceil;
-            $tip = $r['label'] . ' — Revenue ' . OpsUi::money($r['revenue']) . ' · Expenses ' . OpsUi::money($r['expenses']) . ' · Net ' . OpsUi::money($r['revenue'] - $r['expenses']);
+            $h1 = $plotH * $r['a'] / $ceil; $h2 = $plotH * $r['b'] / $ceil;
+            $tip = $r['label'] . ' — ' . $labelA . ' ' . OpsUi::money($r['a']) . ' · ' . $labelB . ' ' . OpsUi::money($r['b']);
         @endphp
         <g class="col" data-tip="{{ $tip }}">
             <rect class="hit" x="{{ $padL + $colW * $i }}" y="{{ $padT }}" width="{{ $colW }}" height="{{ $plotH }}"></rect>
@@ -62,10 +64,10 @@
     <summary>Show data table</summary>
     <div class="table-wrap">
         <table class="t">
-            <thead><tr><th>Period</th><th class="num">Revenue</th><th class="num">Expenses</th><th class="num">Net</th></tr></thead>
+            <thead><tr><th>Period</th><th class="num">{{ $labelA }}</th><th class="num">{{ $labelB }}</th></tr></thead>
             <tbody>
             @foreach ($rows as $r)
-                <tr><td>{{ $r['label'] }}</td><td class="num">{{ OpsUi::money($r['revenue']) }}</td><td class="num">{{ OpsUi::money($r['expenses']) }}</td><td class="num">{{ OpsUi::money($r['revenue'] - $r['expenses']) }}</td></tr>
+                <tr><td>{{ $r['label'] }}</td><td class="num">{{ OpsUi::money($r['a']) }}</td><td class="num">{{ OpsUi::money($r['b']) }}</td></tr>
             @endforeach
             </tbody>
         </table>

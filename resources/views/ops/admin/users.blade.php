@@ -4,16 +4,16 @@
 
 @section('content')
 <div class="page-head">
-    <div><h1>Users &amp; roles</h1><p>Operations roles are enforced on the server for every page, action and API call. Invoice Ninja owners and admins always have full access. Create users in the Invoice Ninja admin app (Settings → User Management).</p></div>
+    <div><h1>Users &amp; roles</h1><p>Billing roles are enforced on the server for every page, action and API call (including API tokens used by the other systems). Invoice Ninja owners and admins always have full access. Create users in the Invoice Ninja admin app (Settings → User Management).</p></div>
 </div>
 <div class="card mb">
     <div class="table-wrap"><table class="t">
-        <thead><tr><th>User</th><th>Current access</th><th>Assign operations role</th></tr></thead>
+        <thead><tr><th>User</th><th>Current access</th><th>Assign billing role</th></tr></thead>
         <tbody>
         @foreach ($users as $cu)
             <tr>
                 <td><strong>{{ $cu->user->present()->name() }}</strong><br><small>{{ $cu->user->email }}</small>@if ($cu->is_locked)<br><span class="badge b-bad">Locked</span>@endif</td>
-                <td>{{ OpsAccess::roleLabel($cu) }}@if ($profiles->has($cu->user_id))<br><small>Technician profile ✓</small>@endif</td>
+                <td>{{ OpsAccess::roleLabel($cu) }}</td>
                 <td>
                     @if ($cu->is_owner)
                         <small class="muted">Account owner — full access</small>
@@ -23,10 +23,10 @@
                     <form method="POST" action="{{ route('ops.admin.users.update', $cu->user_id) }}" class="actions">
                         @csrf @method('PUT')
                         <select name="ops_role" aria-label="Role" style="width:auto">
-                            <option value="">No operations access</option>
+                            <option value="">No billing access</option>
                             @foreach (config('pcfix.roles') as $k => $r)<option value="{{ $k }}" @selected($cu->ops_role === $k)>{{ $r['label'] }}</option>@endforeach
                         </select>
-                        @unless ($cu->is_admin)<label class="check" style="font-weight:400" data-tip="Adds the matching Invoice Ninja permissions (e.g. invoices for Accounting). Existing permissions are never removed."><input type="checkbox" name="apply_native" value="1"> Also grant matching Invoice Ninja permissions</label>@endunless
+                        @unless ($cu->is_admin)<label class="check" style="font-weight:400" data-tip="Adds the matching Invoice Ninja permissions (e.g. invoices and payments for Billing Staff). Existing permissions are never removed."><input type="checkbox" name="apply_native" value="1"> Also grant matching Invoice Ninja permissions</label>@endunless
                         <button class="btn btn-sm">Save</button>
                     </form>
                     @endif

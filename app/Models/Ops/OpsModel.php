@@ -9,7 +9,6 @@ namespace App\Models\Ops;
 use App\Utils\Traits\MakesHash;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
 
 /**
  * Base model for PCFix operations entities.
@@ -34,18 +33,19 @@ abstract class OpsModel extends Model
     }
 
     /**
-     * Resolve a hashed id within a company or throw a 404.
+     * Resolve a hashed id within a company or abort with 404.
      */
     public static function forCompanyOrFail(int $company_id, ?string $hashed_id): static
     {
         $instance = new static();
         $id = $hashed_id ? $instance->decodePrimaryKey($hashed_id, true) : null;
 
-        if (! is_numeric($id)) {
-            throw (new ModelNotFoundException())->setModel(static::class);
-        }
+        $record = is_numeric($id) ? static::query()->forCompany($company_id)->whereKey((int) $id)->first() : null;
 
-        return static::query()->forCompany($company_id)->whereKey((int) $id)->firstOrFail();
+        // 404 for web and API alike (Invoice Ninja renders ModelNotFoundException as 400 for JSON).
+        abort_unless($record, 404, class_basename(static::class) . ' not found.');
+
+        return $record;
     }
 
     public function company(): \Illuminate\Database\Eloquent\Relations\BelongsTo

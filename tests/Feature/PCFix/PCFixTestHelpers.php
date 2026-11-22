@@ -3,21 +3,27 @@
 namespace Tests\Feature\PCFix;
 
 use App\Factory\CompanyUserFactory;
+use App\Models\Client;
+use App\Models\ClientContact;
 use App\Models\CompanyToken;
 use App\Models\CompanyUser;
-use App\Models\Product;
+use App\Models\Quote;
 use App\Models\User;
-use App\Models\Ops\TechnicianProfile;
+use App\Models\Ops\BillingJob;
+use App\Models\Ops\JobQuote;
+use App\Models\Ops\QuoteTemplate;
+use App\Services\Ops\BillingJobService;
+use App\Services\Ops\QuoteBuilder;
 use App\Utils\TruthSource;
 use Illuminate\Support\Str;
 
 /**
- * Shared fixtures for the PCFix operations tests (built on MockAccountData).
+ * Shared fixtures for the PCFix billing tests (built on MockAccountData).
  */
 trait PCFixTestHelpers
 {
-    /** Create a company user with an operations role (and optional technician profile). */
-    protected function makeStaff(string $role, array $skills = ['hardware', 'software'], bool $available = true, int $max = 5, ?int $company_id = null): User
+    /** Create a company user with a billing role and an API token. */
+    protected function makeStaff(string $role, ?int $company_id = null): User
     {
         $company_id ??= $this->company->id;
 
@@ -44,22 +50,20 @@ trait PCFixTestHelpers
         $token->is_system = true;
         $token->save();
 
-        if ($role === 'technician') {
-            $p = new TechnicianProfile();
-            $p->company_id = $company_id;
-            $p->user_id = $user->id;
-            $p->skills = $skills;
-            $p->is_available = $available;
-            $p->max_active_jobs = $max;
-            $p->save();
-        }
-
         return $user;
     }
 
     protected function tokenFor(User $user): string
     {
         return CompanyToken::query()->where('user_id', $user->id)->where('company_id', $this->company->id)->value('token');
+    }
+
+    protected function api(?User $user = null)
+    {
+        return $this->withHeaders([
+            'X-API-TOKEN' => $user ? $this->tokenFor($user) : $this->token,
+            'X-Requested-With' => 'XMLHttpRequest',
+        ]);
     }
 
     /** Put a user in the request context, as OpsAuthenticate / TokenAuth would. */
@@ -81,44 +85,96 @@ trait PCFixTestHelpers
         auth()->setUser($user);
     }
 
-    /** Hit the operations console as a user (session guard). */
+    /** Hit the billing console as a user (session guard). */
     protected function console(User $user)
     {
         return $this->actingAs($user, 'user')->withSession(['ops_company_id' => $this->company->id]);
     }
 
-    protected function part(string $sku, int $qty, int $min = 2, float $cost = 1000, float $price = 1500): Product
+    /** A fresh customer with one emailable contact (keeps balances independent of MockAccountData). */
+    protected function customer(array $contact = []): Client
     {
-        $p = Product::factory()->create([
+        $client = Client::factory()->create(['company_id' => $this->company->id, 'user_id' => $this->user->id, 'balance' => 0, 'paid_to_date' => 0, 'name' => 'Cust ' . Str::random(6)]);
+
+        ClientContact::factory()->create(array_merge([
             'company_id' => $this->company->id,
             'user_id' => $this->user->id,
-            'product_key' => $sku,
-            'notes' => $sku . ' part',
-            'cost' => $cost,
-            'price' => $price,
-            'in_stock_quantity' => $qty,
-            'stock_notification' => true,
-            'stock_notification_threshold' => $min,
-            'tax_name1' => '', 'tax_rate1' => 0, 'tax_name2' => '', 'tax_rate2' => 0, 'tax_name3' => '', 'tax_rate3' => 0,
-        ]);
+            'client_id' => $client->id,
+            'is_primary' => true,
+            'send_email' => true,
+            'email' => Str::random(8) . '@customer.test',
+            'phone' => '0917' . random_int(1000000, 9999999),
+        ], $contact));
 
-        $p->forceFill(['track_stock' => true])->saveQuietly();
-
-        return $p->fresh();
+        return $client->fresh(['contacts']);
     }
 
-    protected function requestPayload(array $overrides = []): array
+    protected function template(array $lines = [['LABOR', 'Diagnostics and repair labor', 800, 1, '2'], ['SSD-512', 'SSD 512GB', 2500, 1, '1']]): QuoteTemplate
     {
-        return array_merge([
-            'customer_name' => 'Juan Dela Cruz',
-            'email' => 'juan.' . Str::random(6) . '@example.com',
-            'phone' => '0917 123 4567',
-            'address' => 'Poblacion, Bongabong',
-            'device_type' => 'Laptop',
-            'device_brand' => 'Lenovo',
-            'device_model' => 'ThinkPad E14',
-            'serial_number' => 'SN-' . strtoupper(Str::random(8)),
-            'reported_issue' => 'Laptop does not power on after a brownout.',
-        ], $overrides);
+        $t = new QuoteTemplate();
+        $t->company_id = $this->company->id;
+        $t->user_id = $this->user->id;
+        $t->name = 'Template ' . Str::random(5);
+        $t->category = 'Hardware';
+        $t->lines = array_map(fn ($l) => ['product_key' => $l[0], 'notes' => $l[1], 'cost' => $l[2], 'quantity' => $l[3], 'type_id' => $l[4]], $lines);
+        $t->valid_days = 15;
+        $t->is_active = true;
+        $t->save();
+
+        return $t;
+    }
+
+    protected function openJob(?Client $client = null, ?string $ref = null): BillingJob
+    {
+        $this->actAs($this->user);
+
+        [$job] = app(BillingJobService::class)->open($this->company, $this->user, $client ?? $this->customer(), [
+            'external_system' => 'service',
+            'external_reference' => $ref ?? 'RJ-' . Str::upper(Str::random(6)),
+            'title' => 'Laptop repair',
+        ]);
+
+        return $job;
+    }
+
+    protected function quoteFor(BillingJob $job, float $price = 1000, string $kind = 'initial', ?string $reason = null): Quote
+    {
+        $this->actAs($this->user);
+        $link = app(BillingJobService::class)->issueQuote($job, $this->user, [QuoteBuilder::line('LABOR', 'Work', $price, 1, '2')], $kind, null, $reason, false);
+
+        return $link->quote->fresh();
+    }
+
+    /** Customer approves in the client portal (contact guard), as the portal controller does. */
+    protected function portalApprove(Quote $quote): void
+    {
+        $contact = $quote->client->contacts()->first();
+        auth()->guard('contact')->setUser($contact);
+        $quote->fresh()->service()->approve($contact)->save();
+        auth()->guard('contact')->forgetUser();
+    }
+
+    protected function portalReject(Quote $quote, string $notes): void
+    {
+        $contact = $quote->client->contacts()->first();
+        auth()->guard('contact')->setUser($contact);
+        $quote->fresh()->service()->reject($contact, $notes)->save();
+        auth()->guard('contact')->forgetUser();
+    }
+
+    /** Approved + completed job with an invoice. */
+    protected function invoicedJob(float $price = 1000, ?Client $client = null): BillingJob
+    {
+        $job = $this->openJob($client);
+        $this->portalApprove($this->quoteFor($job, $price));
+        $this->actAs($this->user);
+        app(BillingJobService::class)->complete($job, $this->user, 'done', false);
+
+        return $job->fresh(['invoice']);
+    }
+
+    protected function link(Quote $quote): JobQuote
+    {
+        return JobQuote::query()->where('quote_id', $quote->id)->firstOrFail();
     }
 }

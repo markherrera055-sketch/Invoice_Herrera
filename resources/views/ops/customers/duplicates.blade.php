@@ -4,7 +4,7 @@
 
 @section('content')
 <div class="page-head">
-    <div><h1>Possible duplicate customer profiles</h1><p>Profiles sharing an email, phone number or identical name. Merge them in Invoice Ninja (Client → Merge), which keeps invoices and payments.</p></div>
+    <div><h1>Possible duplicate customer profiles</h1><p>Profiles sharing an email, phone number or identical name. Merge them in Invoice Ninja (Client → Merge), which keeps quotes, invoices, payments and receipts together.</p></div>
     <a class="btn" href="{{ route('ops.customers.index') }}">Back to customers</a>
 </div>
 @forelse ($groups as $g)

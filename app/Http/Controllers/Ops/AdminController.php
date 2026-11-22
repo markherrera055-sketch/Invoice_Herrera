@@ -4,7 +4,7 @@ namespace App\Http\Controllers\Ops;
 
 use App\Models\CompanyUser;
 use App\Models\Ops\OpsAuditLog;
-use App\Models\Ops\TechnicianProfile;
+use App\Services\Ops\MessengerGateway;
 use App\Services\Ops\AuditLogger;
 use App\Services\Ops\OpsAccess;
 use App\Services\Ops\SmsGateway;
@@ -12,7 +12,7 @@ use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
 /**
- * Role assignment (RBAC) built on Invoice Ninja's company_user records.
+ * Billing role assignment (RBAC) built on Invoice Ninja's company_user records.
  * Invoice Ninja owners/admins are managed in the main admin app.
  */
 class AdminController extends OpsController
@@ -21,10 +21,7 @@ class AdminController extends OpsController
     {
         $users = CompanyUser::query()->where('company_id', $this->companyId())->whereNull('deleted_at')->with('user')->get()->filter(fn ($cu) => $cu->user);
 
-        return view('ops::admin.users', [
-            'users' => $users,
-            'profiles' => TechnicianProfile::query()->forCompany($this->companyId())->get()->keyBy('user_id'),
-        ]);
+        return view('ops::admin.users', ['users' => $users]);
     }
 
     public function updateUser(Request $request, int $user)
@@ -57,16 +54,6 @@ class AdminController extends OpsController
 
         $cu->save();
 
-        if ($cu->ops_role === 'technician' && ! TechnicianProfile::query()->forCompany($this->companyId())->where('user_id', $cu->user_id)->exists()) {
-            $p = new TechnicianProfile();
-            $p->company_id = $this->companyId();
-            $p->user_id = $cu->user_id;
-            $p->skills = ['hardware', 'software'];
-            $p->is_available = true;
-            $p->max_active_jobs = 5;
-            $p->save();
-        }
-
         AuditLogger::log($this->companyId(), 'user.role_changed', $cu, ['from' => $before, 'to' => $cu->ops_role, 'native' => $request->boolean('apply_native')], $this->user()->id);
 
         return $this->done("{$cu->user->present()->name()} is now: " . OpsAccess::roleLabel($cu));
@@ -75,10 +62,9 @@ class AdminController extends OpsController
     public function settings()
     {
         return view('ops::admin.settings', [
-            'publicUrl' => route('ops.public.create', $this->company()->company_key),
             'smsConfigured' => SmsGateway::isConfigured(),
+            'messengerConfigured' => MessengerGateway::isConfigured(),
             'settings' => $this->company()->settings,
-            'trackInventory' => (bool) $this->company()->track_inventory,
         ]);
     }
 

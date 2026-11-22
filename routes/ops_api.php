@@ -2,33 +2,32 @@
 
 /*
 |--------------------------------------------------------------------------
-| PCFix Operations REST API (JSON)
+| PCFix Billing REST API (JSON) for the other PCFix systems
 |--------------------------------------------------------------------------
 | Uses Invoice Ninja's existing API authentication (X-API-TOKEN via
 | token_auth). Abilities are enforced with the same `ops.*` Gates as the
 | console, and every lookup is company-scoped.
 */
 
-use App\Http\Controllers\Ops\Api\OpsApiController;
+use App\Http\Controllers\Ops\Api\BillingApiController;
 use Illuminate\Support\Facades\Route;
 
 Route::group(['middleware' => ['throttle:api', 'token_auth', 'valid_json', 'locale'], 'prefix' => 'api/v1/pcfix', 'as' => 'api.pcfix.'], function () {
-    Route::get('dashboard', [OpsApiController::class, 'dashboard'])->name('dashboard')->middleware('can:ops.reports.financial');
+    Route::post('customers/resolve', [BillingApiController::class, 'resolveCustomer'])->name('customers.resolve')->middleware('can:ops.customers.manage');
+    Route::get('customers/{id}/account', [BillingApiController::class, 'customerAccount'])->name('customers.account')->middleware('can:ops.customers.view');
 
-    Route::get('service-requests', [OpsApiController::class, 'serviceRequests'])->name('service_requests.index')->middleware('can:ops.service_requests.view');
-    Route::get('service-requests/{id}', [OpsApiController::class, 'serviceRequest'])->name('service_requests.show')->middleware('can:ops.service_requests.view');
-    Route::post('service-requests', [OpsApiController::class, 'storeServiceRequest'])->name('service_requests.store')->middleware('can:ops.service_requests.manage');
+    Route::get('quote-templates', [BillingApiController::class, 'templates'])->name('templates.index')->middleware('can:ops.quotes.manage');
 
-    Route::get('repair-jobs', [OpsApiController::class, 'repairJobs'])->name('repair_jobs.index');
-    Route::get('repair-jobs/{id}', [OpsApiController::class, 'repairJob'])->name('repair_jobs.show');
-    Route::post('repair-jobs/{id}/status', [OpsApiController::class, 'repairJobStatus'])->name('repair_jobs.status');
-    Route::post('repair-jobs/{id}/assign', [OpsApiController::class, 'assignRepairJob'])->name('repair_jobs.assign')->middleware('can:ops.repair_jobs.manage');
+    Route::get('jobs', [BillingApiController::class, 'jobs'])->name('jobs.index')->middleware('can:ops.billing.view');
+    Route::post('jobs', [BillingApiController::class, 'openJob'])->name('jobs.store')->middleware('can:ops.quotes.manage');
+    Route::get('jobs/{id}', [BillingApiController::class, 'job'])->name('jobs.show')->middleware('can:ops.billing.view');
+    Route::post('jobs/{id}/quotes', [BillingApiController::class, 'issueQuote'])->name('jobs.quotes.store')->middleware('can:ops.quotes.manage');
+    Route::post('jobs/{id}/complete', [BillingApiController::class, 'complete'])->name('jobs.complete')->middleware('can:ops.invoices.generate');
+    Route::post('jobs/{id}/cancel', [BillingApiController::class, 'cancel'])->name('jobs.cancel')->middleware('can:ops.quotes.manage');
 
-    Route::get('inventory', [OpsApiController::class, 'inventory'])->name('inventory.index')->middleware('can:ops.inventory.view');
-    Route::post('inventory/{id}/adjust', [OpsApiController::class, 'adjustInventory'])->name('inventory.adjust')->middleware('can:ops.inventory.manage');
-
-    Route::get('warranty/check', [OpsApiController::class, 'warrantyCheck'])->name('warranty.check')->middleware('can:ops.warranty.view');
-
-    Route::get('purchase-requests', [OpsApiController::class, 'purchaseRequests'])->name('purchase_requests.index');
-    Route::post('purchase-requests/{id}/decide', [OpsApiController::class, 'decidePurchaseRequest'])->name('purchase_requests.decide')->middleware('can:ops.purchase_requests.approve');
+    Route::get('invoices/{id}', [BillingApiController::class, 'invoice'])->name('invoices.show')->middleware('can:ops.billing.view');
+    Route::post('invoices/{id}/remind', [BillingApiController::class, 'remind'])->name('invoices.remind')->middleware('can:ops.reminders.send');
+    Route::post('payments', [BillingApiController::class, 'recordPayment'])->name('payments.store')->middleware('can:ops.payments.record');
+    Route::get('receipts', [BillingApiController::class, 'receipts'])->name('receipts.index')->middleware('can:ops.billing.view');
+    Route::get('receivables', [BillingApiController::class, 'receivables'])->name('receivables')->middleware('can:ops.billing.view');
 });

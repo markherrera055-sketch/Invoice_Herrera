@@ -3,7 +3,7 @@
 
 @section('content')
 <div class="page-head"><div><h1>Audit log</h1><p>Sensitive operations: logins, role changes, assignments, stock adjustments, approvals, invoicing.</p></div>
-    <form method="GET" class="filters"><div class="field"><select name="action" aria-label="Action" onchange="this.form.submit()"><option value="">All actions</option>@foreach (['auth', 'user', 'service_request', 'repair_job', 'inventory', 'purchase_request', 'warranty', 'supplier', 'technician'] as $a)<option value="{{ $a }}" @selected(request('action') === $a)>{{ ucwords(str_replace('_', ' ', $a)) }}</option>@endforeach</select></div></form></div>
+    <form method="GET" class="filters"><div class="field"><select name="action" aria-label="Action" onchange="this.form.submit()"><option value="">All actions</option>@foreach (['auth', 'user', 'customer', 'billing_job', 'quote', 'invoice', 'payment', 'receipt', 'integration'] as $a)<option value="{{ $a }}" @selected(request('action') === $a)>{{ ucwords(str_replace('_', ' ', $a)) }}</option>@endforeach</select></div></form></div>
 <div class="card">
     <div class="table-wrap"><table class="t">
         <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Record</th><th>Details</th><th>IP</th></tr></thead>

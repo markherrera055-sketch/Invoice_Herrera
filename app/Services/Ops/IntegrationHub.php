@@ -1,0 +1,204 @@
+<?php
+
+namespace App\Services\Ops;
+
+use App\Models\Company;
+use App\Models\Ops\IntegrationEvent;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
+
+/**
+ * Publishes billing events to the other PCFix systems (service/repair system,
+ * Akaunting, sales system) through a transactional outbox.
+ *
+ *  - emit() writes one ops_integration_events row per subscribed target, inside
+ *    the caller's transaction, so an event exists if and only if the billing
+ *    change was committed.
+ *  - Each row is delivered as a signed JSON POST after commit, and retried with
+ *    back-off by `php artisan pcfix:integrations` until it succeeds or reaches
+ *    max_attempts.
+ *  - When no target subscribes to an event it is still recorded as
+ *    "not_configured", so the console shows what would have been sent.
+ *
+ * Event delivery never throws into the billing flow.
+ */
+class IntegrationHub
+{
+    private const BACKOFF_MINUTES = [1, 5, 15, 60, 240, 720];
+
+    public static function emit(Company $company, string $event, array $data, ?Model $subject = null): void
+    {
+        try {
+            $targets = self::targetsFor($event);
+            $uuid = (string) Str::uuid();
+            $rows = [];
+
+            $envelope = [
+                'id' => $uuid,
+                'event' => $event,
+                'occurred_at' => now()->toIso8601String(),
+                'source' => 'invoiceninja-billing',
+                'company_key' => $company->company_key,
+                'data' => $data,
+            ];
+
+            foreach ($targets ?: [null => null] as $name => $target) {
+                $row = new IntegrationEvent();
+                $row->company_id = $company->id;
+                $row->uuid = $uuid;
+                $row->event = $event;
+                $row->target = $name ?: 'none';
+                $row->url = $target['url'] ?? null;
+                $row->payload = $envelope;
+                $row->status = $name ? 'pending' : 'not_configured';
+                $row->next_attempt_at = $name ? now() : null;
+                $row->subject_type = $subject ? class_basename($subject) : null;
+                $row->subject_id = $subject?->getKey();
+                $row->save();
+
+                if ($name) {
+                    $rows[] = $row->id;
+                }
+            }
+
+            if ($rows && config('pcfix.integrations.deliver_immediately')) {
+                DB::afterCommit(function () use ($rows) {
+                    foreach (IntegrationEvent::query()->whereIn('id', $rows)->get() as $row) {
+                        self::deliver($row);
+                    }
+                });
+            }
+        } catch (\Throwable $e) {
+            Log::error('PCFix integration emit failed: ' . $e->getMessage(), ['event' => $event]);
+        }
+    }
+
+    /**
+     * @return array<string, array{label:string, url:string, events:array}>
+     */
+    public static function targetsFor(string $event): array
+    {
+        $out = [];
+
+        foreach ((array) config('pcfix.integrations.targets') as $name => $target) {
+            if (empty($target['url'])) {
+                continue;
+            }
+
+            foreach ((array) ($target['events'] ?? []) as $pattern) {
+                if (fnmatch($pattern, $event)) {
+                    $out[$name] = $target;
+                    break;
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    public static function sign(string $body): ?string
+    {
+        $secret = (string) config('pcfix.integrations.secret');
+
+        return $secret !== '' ? 'sha256=' . hash_hmac('sha256', $body, $secret) : null;
+    }
+
+    /** Attempt one delivery. Returns true when the target acknowledged it (2xx). */
+    public static function deliver(IntegrationEvent $row): bool
+    {
+        if ($row->status === 'delivered' || ! $row->url) {
+            return $row->status === 'delivered';
+        }
+
+        $body = json_encode($row->payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $headers = [
+            'Content-Type' => 'application/json',
+            'X-PCFix-Event' => $row->event,
+            'X-PCFix-Delivery' => $row->uuid . ':' . $row->target,
+        ];
+
+        if ($signature = self::sign($body)) {
+            $headers['X-PCFix-Signature'] = $signature;
+        }
+
+        $row->attempts++;
+
+        try {
+            $response = Http::withHeaders($headers)
+                ->timeout(max(1, (int) config('pcfix.integrations.timeout')))
+                ->withBody($body, 'application/json')
+                ->post($row->url);
+
+            $row->response_code = $response->status();
+
+            if ($response->successful()) {
+                $row->status = 'delivered';
+                $row->delivered_at = now();
+                $row->next_attempt_at = null;
+                $row->last_error = null;
+                $row->save();
+
+                return true;
+            }
+
+            $row->last_error = 'HTTP ' . $response->status() . ': ' . mb_substr((string) $response->body(), 0, 500);
+        } catch (\Throwable $e) {
+            $row->last_error = mb_substr($e->getMessage(), 0, 500);
+        }
+
+        $max = (int) config('pcfix.integrations.max_attempts', 6);
+
+        if ($row->attempts >= $max) {
+            $row->status = 'failed';
+            $row->next_attempt_at = null;
+        } else {
+            $row->status = 'pending';
+            $row->next_attempt_at = now()->addMinutes(self::BACKOFF_MINUTES[min($row->attempts - 1, count(self::BACKOFF_MINUTES) - 1)]);
+        }
+
+        $row->save();
+
+        return false;
+    }
+
+    /** Deliver every pending row whose retry time has come. Returns [delivered, failed]. */
+    public static function deliverDue(int $limit = 200): array
+    {
+        $ok = 0;
+        $bad = 0;
+
+        IntegrationEvent::query()
+            ->where('status', 'pending')
+            ->where(fn ($q) => $q->whereNull('next_attempt_at')->orWhere('next_attempt_at', '<=', now()))
+            ->orderBy('id')
+            ->limit($limit)
+            ->get()
+            ->each(function (IntegrationEvent $row) use (&$ok, &$bad) {
+                self::deliver($row) ? $ok++ : $bad++;
+            });
+
+        return [$ok, $bad];
+    }
+
+    /** Manual retry from the console: reset a failed row and try again now. */
+    public static function retry(IntegrationEvent $row): bool
+    {
+        if ($row->status === 'delivered') {
+            return true;
+        }
+
+        if (! $row->url) {
+            return false; // no target was configured when the event happened
+        }
+
+        $row->status = 'pending';
+        $row->attempts = 0;
+        $row->next_attempt_at = now();
+        $row->save();
+
+        return self::deliver($row);
+    }
+}

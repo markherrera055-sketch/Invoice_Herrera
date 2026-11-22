@@ -15,7 +15,7 @@ use Illuminate\Support\Facades\Log;
 /**
  * Sends operations notifications through the existing Invoice Ninja mailer
  * (NinjaMailerJob, respecting each company's mail settings), an in-app inbox,
- * and optionally SMS.
+ * SMS (Twilio) and Facebook Messenger.
  *
  * Every delivery is recorded in ops_notifications with a unique dedupe key per
  * channel + recipient, so the same event never notifies anyone twice.
@@ -42,27 +42,58 @@ class OpsNotifier
     }
 
     /**
-     * Notify a customer contact by email (and SMS when configured & requested).
+     * Notify a customer contact on the requested channels (mail | sms | messenger).
+     * Each channel is de-duplicated separately; the result says what happened per channel:
+     * sent | failed | duplicate | unavailable (no address / provider not configured).
+     *
+     * @return array<string, string>
      */
-    public static function contact(Company $company, ?ClientContact $contact, string $type, string $dedupe, string $title, string $body, ?string $url = null, bool $sms = false, bool $email = true): void
+    public static function contact(Company $company, ?ClientContact $contact, string $type, string $dedupe, string $title, string $body, ?string $url = null, array $channels = ['mail']): array
     {
+        $result = [];
+
         if (! $contact) {
-            return;
+            return array_fill_keys($channels, 'unavailable');
         }
 
-        if ($email && $contact->email && self::record($company, 'mail', 'contact', $contact->id, $type, $dedupe, $title, $body, $url)) {
-            self::mail($company, $contact, $title, $body, $url);
+        foreach ($channels as $channel) {
+            $available = match ($channel) {
+                'mail' => (bool) $contact->email,
+                'sms' => $contact->phone && SmsGateway::isConfigured() && SmsGateway::normalise($contact->phone),
+                'messenger' => MessengerGateway::isConfigured() && MessengerGateway::psid($contact),
+                default => false,
+            };
+
+            if (! $available) {
+                $result[$channel] = 'unavailable';
+                continue;
+            }
+
+            $n = self::record($company, $channel, 'contact', $contact->id, $type, $dedupe, $title, $body, $url);
+
+            if (! $n) {
+                $result[$channel] = 'duplicate';
+                continue;
+            }
+
+            $ok = match ($channel) {
+                'mail' => self::mail($company, $contact, $title, $body, $url),
+                'sms' => SmsGateway::send($contact->phone, $title . ': ' . $body),
+                'messenger' => MessengerGateway::send(MessengerGateway::psid($contact), $title . "\n" . $body . ($url ? "\n" . $url : '')),
+            };
+
+            $n->delivery_status = $ok ? 'sent' : 'failed';
+            $n->save();
+            $result[$channel] = $n->delivery_status;
         }
 
-        if ($sms && $contact->phone && SmsGateway::isConfigured() && self::record($company, 'sms', 'contact', $contact->id, $type, $dedupe, $title, $body, $url)) {
-            SmsGateway::send($contact->phone, $title . ': ' . $body);
-        }
+        return $result;
     }
 
     /**
-     * Returns true when the record is new (i.e. not a duplicate).
+     * Returns the new delivery record, or null when it is a duplicate.
      */
-    private static function record(Company $company, string $channel, string $recipient_type, int $recipient_id, string $type, string $dedupe, string $title, string $body, ?string $url): bool
+    private static function record(Company $company, string $channel, string $recipient_type, int $recipient_id, string $type, string $dedupe, string $title, string $body, ?string $url): ?OpsNotification
     {
         try {
             $n = new OpsNotification();
@@ -77,17 +108,17 @@ class OpsNotifier
             $n->dedupe_key = mb_substr($type . ':' . $dedupe, 0, 191);
             $n->save();
 
-            return true;
+            return $n;
         } catch (QueryException $e) {
             if (($e->errorInfo[1] ?? null) == 1062) {
-                return false; // duplicate notification suppressed
+                return null; // duplicate notification suppressed
             }
 
             throw $e;
         }
     }
 
-    private static function mail(Company $company, User|ClientContact $recipient, string $title, string $body, ?string $url): void
+    private static function mail(Company $company, User|ClientContact $recipient, string $title, string $body, ?string $url): bool
     {
         try {
             $settings = $company->settings;
@@ -119,9 +150,13 @@ class OpsNotifier
             $nmo->to_user = $recipient;
 
             NinjaMailerJob::dispatch($nmo);
+
+            return true;
         } catch (\Throwable $e) {
             // A failed email must never roll back a business transaction.
             Log::warning('PCFix notification email failed: ' . $e->getMessage());
+
+            return false;
         }
     }
 

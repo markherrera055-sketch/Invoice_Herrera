@@ -12,7 +12,7 @@ use Closure;
 use Illuminate\Http\Request;
 
 /**
- * Session authentication for the PCFix operations console.
+ * Session authentication for the PCFix billing console.
  *
  * Mirrors TokenAuth: it resolves the active company + company_user + token
  * and loads them into Invoice Ninja's TruthSource, so every existing
@@ -56,7 +56,7 @@ class OpsAuthenticate
             ->where('user_id', $user->id)
             ->orderByDesc('is_system')
             ->first()
-            ?? (new CreateCompanyToken($cu->company, $user, 'PCFix Operations'))->handle();
+            ?? (new CreateCompanyToken($cu->company, $user, 'PCFix Billing Console'))->handle();
 
         $token->setRelation('cu', $cu);
 
@@ -78,7 +78,7 @@ class OpsAuthenticate
         $abilities = OpsAccess::abilitiesFor($cu);
 
         if (! $abilities) {
-            abort(403, 'Your account does not have an operations role. Ask an administrator to assign one.');
+            abort(403, 'Your account does not have a billing role. Ask an administrator to assign one.');
         }
 
         view()->share([

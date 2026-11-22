@@ -12,7 +12,7 @@ use Illuminate\Validation\ValidationException;
 use PragmaRX\Google2FA\Google2FA;
 
 /**
- * Session login for the operations console, using existing Invoice Ninja
+ * Session login for the billing console, using existing Invoice Ninja
  * user accounts (same password hashes, same two-factor secret).
  */
 class AuthController extends Controller

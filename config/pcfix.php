@@ -1,156 +1,160 @@
 <?php
 
 /**
- * PCFix Hub operations module configuration.
+ * PCFix Hub billing system configuration.
  *
- * Roles map to "ops abilities" that are enforced server-side through Laravel
- * Gates (see App\Providers\PCFixServiceProvider). Invoice Ninja owners and
- * admins implicitly hold every ability.
+ * Invoice Ninja is the BILLING system of PCFix Hub: customer billing records,
+ * quotations and their digital approval, invoices, payments, official receipts,
+ * payment reminders and receivables monitoring.
+ *
+ * Everything else (service intake, technician assignment, repair execution,
+ * warranty, inventory, purchasing, expenses, accounting, sales reporting, HR)
+ * belongs to the other PCFix systems. They talk to billing through the REST API
+ * (/api/v1/pcfix, X-API-TOKEN) and receive billing events through the webhooks
+ * configured under "integrations" below.
  */
 
 return [
 
     'enabled' => env('PCFIX_ENABLED', true),
 
-    /* Business defaults (editable per deployment through .env) */
+    /* Billing defaults */
     'defaults' => [
-        'warranty_days' => (int) env('PCFIX_WARRANTY_DAYS', 90),
-        'warranty_expiring_days' => (int) env('PCFIX_WARRANTY_EXPIRING_DAYS', 30),
         'labor_product_key' => env('PCFIX_LABOR_PRODUCT_KEY', 'LABOR'),
         'labor_rate' => (float) env('PCFIX_LABOR_RATE', 500),
-        'diagnostic_fee' => (float) env('PCFIX_DIAGNOSTIC_FEE', 300),
-        'duplicate_submission_minutes' => 10,
-        'sms_reminder_interval_days' => (int) env('PCFIX_SMS_REMINDER_INTERVAL_DAYS', 7),
+        'service_fee' => (float) env('PCFIX_SERVICE_FEE', 300),
     ],
 
-    /* Optional SMS provider (Twilio REST). When unset, SMS is skipped and logged. */
+    /* Payment methods offered when recording a payment => Invoice Ninja payment type id. */
+    'payment_methods' => [
+        'cash' => ['label' => 'Cash', 'type_id' => 2],
+        'gcash' => ['label' => 'GCash', 'type_id' => 53],
+        'maya' => ['label' => 'Maya', 'type_id' => 53],
+        'bank_transfer' => ['label' => 'Bank transfer', 'type_id' => 1],
+        'check' => ['label' => 'Check', 'type_id' => 15],
+        'card' => ['label' => 'Credit / debit card', 'type_id' => 12],
+    ],
+
+    /* Official receipts */
+    'receipts' => [
+        'prefix' => env('PCFIX_RECEIPT_PREFIX', 'OR'),
+        // Email the receipt for every payment, including manual payments for which
+        // Invoice Ninja's own "payment receipt" setting is switched off.
+        'auto_email' => (bool) env('PCFIX_RECEIPT_AUTO_EMAIL', true),
+    ],
+
+    /* Multi-channel payment reminders (email reminders are Invoice Ninja's native engine). */
+    'reminders' => [
+        'interval_days' => (int) env('PCFIX_REMINDER_INTERVAL_DAYS', 7),
+        'due_soon_days' => (int) env('PCFIX_REMINDER_DUE_SOON_DAYS', 3),
+        'channels' => array_values(array_filter(array_map('trim', explode(',', (string) env('PCFIX_REMINDER_CHANNELS', 'sms,messenger'))))),
+    ],
+
+    /* SMS through Twilio. When unset, SMS is skipped and logged. */
     'sms' => [
         'from' => env('PCFIX_SMS_FROM'),
         'account_sid' => env('TWILIO_ACCOUNT_SID'),
         'auth_token' => env('TWILIO_AUTH_TOKEN'),
     ],
 
-    'branches' => ['Bongabong (HQ)', 'Calapan City', 'Batangas City', 'Remote'],
-
-    'device_types' => ['Laptop', 'Desktop', 'Tablet', 'Mobile Phone', 'Printer', 'Monitor', 'Network Device', 'UPS', 'Other'],
-
-    'skills' => [
-        'hardware' => 'Hardware repair',
-        'software' => 'Software / OS',
-        'network' => 'Networking',
-        'data_recovery' => 'Data recovery',
-        'mobile' => 'Mobile devices',
-        'printer' => 'Printers & peripherals',
+    /*
+     * Facebook Messenger through the Graph "Send API". The customer's Page-scoped
+     * ID (PSID) is stored in a client contact custom field.
+     */
+    'messenger' => [
+        'page_token' => env('PCFIX_MESSENGER_PAGE_TOKEN'),
+        'graph_version' => env('PCFIX_MESSENGER_GRAPH_VERSION', 'v19.0'),
+        'psid_field' => env('PCFIX_MESSENGER_PSID_FIELD', 'custom_value4'),
+        'tag' => env('PCFIX_MESSENGER_TAG', 'POST_PURCHASE_UPDATE'),
     ],
 
-    'priorities' => [
-        'low' => 1,
-        'normal' => 2,
-        'high' => 3,
-        'urgent' => 4,
+    /*
+     * Integration with the other PCFix systems.
+     *
+     * Each target receives the events it subscribes to as a signed JSON POST
+     * (header X-PCFix-Signature: sha256=<HMAC of the body with the secret>).
+     * Failed deliveries are retried with back-off by `php artisan pcfix:integrations`.
+     */
+    'integrations' => [
+        'secret' => env('PCFIX_WEBHOOK_SECRET'),
+        'deliver_immediately' => (bool) env('PCFIX_WEBHOOK_DELIVER_IMMEDIATELY', true),
+        'timeout' => (int) env('PCFIX_WEBHOOK_TIMEOUT', 5),
+        'max_attempts' => 6,
+        'targets' => [
+            'service' => [
+                'label' => 'Service / repair management system',
+                'url' => env('PCFIX_SERVICE_WEBHOOK_URL'),
+                'events' => ['quote.*', 'invoice.*', 'payment.*', 'job.*'],
+            ],
+            'accounting' => [
+                'label' => 'Accounting system (Akaunting)',
+                'url' => env('PCFIX_ACCOUNTING_WEBHOOK_URL'),
+                'events' => ['customer.*', 'invoice.*', 'payment.*', 'receipt.*'],
+            ],
+            'sales' => [
+                'label' => 'Sales system',
+                'url' => env('PCFIX_SALES_WEBHOOK_URL'),
+                'events' => ['customer.*', 'invoice.*', 'payment.*'],
+            ],
+        ],
     ],
 
-    'repair_statuses' => [
-        'pending' => 'Pending',
-        'awaiting_approval' => 'Awaiting Approval',
-        'approved' => 'Approved',
-        'assigned' => 'Assigned',
-        'in_progress' => 'In Progress',
-        'waiting_for_parts' => 'Waiting for Parts',
-        'completed' => 'Completed',
-        'cancelled' => 'Cancelled',
-    ],
-
-    /* Allowed manual transitions for repair jobs (system transitions bypass this). */
-    'repair_transitions' => [
-        'pending' => ['awaiting_approval', 'approved', 'cancelled'],
-        'awaiting_approval' => ['approved', 'cancelled'],
-        'approved' => ['assigned', 'cancelled'],
-        'assigned' => ['in_progress', 'waiting_for_parts', 'cancelled'],
-        'in_progress' => ['waiting_for_parts', 'awaiting_approval', 'completed', 'cancelled'],
-        'waiting_for_parts' => ['in_progress', 'cancelled'],
-        'completed' => [],
-        'cancelled' => [],
-    ],
+    /* External systems that may own billing jobs (external_system values). */
+    'external_systems' => ['service', 'ordering', 'sales', 'manual'],
 
     /* ---------------- Role based access control ---------------- */
 
     'abilities' => [
-        'dashboard.view' => 'View operations dashboard',
-        'reports.financial' => 'View financial reports & analytics',
-        'service_requests.view' => 'View service requests',
-        'service_requests.manage' => 'Review, quote and convert service requests',
-        'repair_jobs.view_all' => 'View all repair jobs',
-        'repair_jobs.manage' => 'Assign technicians / override assignments',
-        'repair_jobs.work' => 'Update progress, record parts, complete jobs',
-        'technicians.manage' => 'Manage technician skills & availability',
-        'billing.manage' => 'Verify completion and generate invoices',
-        'billing.view' => 'View payment monitoring',
-        'warranty.view' => 'View warranty records & claims',
-        'warranty.manage' => 'Create / edit warranties and decide claims',
-        'inventory.view' => 'View inventory',
-        'inventory.manage' => 'Manage inventory items and stock adjustments',
-        'suppliers.manage' => 'Manage supplier records',
-        'purchase_requests.create' => 'Create purchase requests',
-        'purchase_requests.approve' => 'Approve / reject purchase requests',
-        'purchase_requests.receive' => 'Receive stock against approved requests',
-        'expenses.manage' => 'Record and review expenses',
-        'admin.users' => 'Assign roles and technician profiles',
+        'dashboard.view' => 'View billing dashboard',
+        'customers.view' => 'View customer billing accounts',
+        'customers.manage' => 'Register customers (validated, duplicate-checked)',
+        'quotes.manage' => 'Open billing jobs; prepare, send and revise quotations',
+        'templates.manage' => 'Manage standardized quotation templates',
+        'invoices.generate' => 'Generate invoices for completed services',
+        'billing.view' => 'View invoices, payment monitoring and receivables',
+        'payments.record' => 'Record payments and issue official receipts',
+        'reminders.send' => 'Send payment reminders',
+        'integrations.view' => 'View integration events and the API reference',
+        'integrations.manage' => 'Retry integration deliveries',
+        'admin.users' => 'Assign billing roles',
         'audit.view' => 'View audit log',
     ],
 
     'roles' => [
         'administrator' => [
-            'label' => 'Administrator',
+            'label' => 'Billing Administrator',
             'abilities' => ['*'],
         ],
-        'service_manager' => [
-            'label' => 'Service Manager',
+        'billing_staff' => [
+            'label' => 'Billing Staff',
             'abilities' => [
-                'dashboard.view', 'service_requests.view', 'service_requests.manage',
-                'repair_jobs.view_all', 'repair_jobs.manage', 'repair_jobs.work', 'technicians.manage',
-                'warranty.view', 'warranty.manage', 'inventory.view', 'purchase_requests.create', 'billing.view',
+                'dashboard.view', 'customers.view', 'customers.manage', 'quotes.manage', 'templates.manage',
+                'invoices.generate', 'billing.view', 'payments.record', 'reminders.send', 'integrations.view',
+                'integrations.manage',
             ],
         ],
-        'technician' => [
-            'label' => 'Technician',
-            'abilities' => [
-                'dashboard.view', 'repair_jobs.work', 'warranty.view', 'inventory.view', 'purchase_requests.create',
-            ],
+        'cashier' => [
+            'label' => 'Cashier',
+            'abilities' => ['dashboard.view', 'customers.view', 'billing.view', 'payments.record', 'reminders.send'],
         ],
-        'accounting' => [
-            'label' => 'Accounting Staff',
-            'abilities' => [
-                'dashboard.view', 'reports.financial', 'billing.manage', 'billing.view', 'repair_jobs.view_all',
-                'service_requests.view', 'warranty.view', 'expenses.manage', 'suppliers.manage', 'inventory.view',
-            ],
-        ],
-        'inventory' => [
-            'label' => 'Inventory Staff',
-            'abilities' => [
-                'dashboard.view', 'inventory.view', 'inventory.manage', 'suppliers.manage',
-                'purchase_requests.create', 'purchase_requests.receive',
-            ],
+        'service_desk' => [
+            'label' => 'Service Desk (quotations)',
+            'abilities' => ['dashboard.view', 'customers.view', 'customers.manage', 'quotes.manage', 'billing.view'],
         ],
         'management' => [
-            'label' => 'Management',
-            'abilities' => [
-                'dashboard.view', 'reports.financial', 'billing.view', 'service_requests.view', 'repair_jobs.view_all',
-                'warranty.view', 'inventory.view', 'purchase_requests.approve', 'purchase_requests.create', 'audit.view',
-            ],
+            'label' => 'Management (read only)',
+            'abilities' => ['dashboard.view', 'customers.view', 'billing.view', 'integrations.view', 'audit.view'],
         ],
     ],
 
     /*
-     * Invoice Ninja native permissions applied (merged) when a role is
-     * assigned from the operations console, so the existing admin app
-     * behaves consistently with the operations role.
+     * Invoice Ninja native permissions merged (never removed) when a role is
+     * assigned from the billing console, so the main admin app matches.
      */
     'native_permissions' => [
-        'service_manager' => ['view_client', 'create_client', 'edit_client', 'view_quote', 'create_quote', 'edit_quote', 'view_product'],
-        'technician' => ['view_product'],
-        'accounting' => ['view_client', 'edit_client', 'view_invoice', 'create_invoice', 'edit_invoice', 'view_payment', 'create_payment', 'edit_payment', 'view_quote', 'view_expense', 'create_expense', 'edit_expense', 'view_vendor', 'create_vendor', 'edit_vendor', 'view_reports'],
-        'inventory' => ['view_product', 'create_product', 'edit_product', 'view_vendor', 'create_vendor', 'edit_vendor', 'view_purchase_order', 'create_purchase_order', 'edit_purchase_order'],
-        'management' => ['view_all', 'view_reports', 'view_dashboard'],
+        'billing_staff' => ['view_client', 'create_client', 'edit_client', 'view_quote', 'create_quote', 'edit_quote', 'view_invoice', 'create_invoice', 'edit_invoice', 'view_payment', 'create_payment', 'edit_payment', 'view_product', 'view_reports'],
+        'cashier' => ['view_client', 'view_invoice', 'view_payment', 'create_payment'],
+        'service_desk' => ['view_client', 'create_client', 'edit_client', 'view_quote', 'create_quote', 'edit_quote', 'view_product'],
+        'management' => ['view_client', 'view_invoice', 'view_quote', 'view_payment', 'view_reports', 'view_dashboard'],
     ],
 ];

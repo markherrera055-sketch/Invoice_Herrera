@@ -129,9 +129,8 @@ class PortalComposer
         }
 
         if (config('pcfix.enabled')) {
-            // PCFix Hub: repair requests / tracking and warranty self-service.
-            $data[] = ['title' => 'Repairs', 'url' => 'client.ops.service_requests.index', 'icon' => 'tool', 'id' => 'ops_repairs'];
-            $data[] = ['title' => 'Warranty', 'url' => 'client.ops.warranty.index', 'icon' => 'shield', 'id' => 'ops_warranty'];
+            // PCFix Hub billing: official receipts for every payment.
+            $data[] = ['title' => 'Official Receipts', 'url' => 'client.ops.receipts.index', 'icon' => 'file-text', 'id' => 'ops_receipts'];
         }
 
         $data[] = ['title' => ctrans('texts.payment_methods'), 'url' => 'client.payment_methods.index', 'icon' => 'shield', 'id' => 'payment_methods'];

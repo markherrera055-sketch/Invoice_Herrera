@@ -12,16 +12,15 @@ use App\Models\Quote;
 class OpsUi
 {
     private const TONES = [
-        // repair jobs
-        'pending' => 'b-warn', 'awaiting_approval' => 'b-warn', 'approved' => 'b-info', 'assigned' => 'b-info',
-        'in_progress' => 'b-info', 'waiting_for_parts' => 'b-serious', 'completed' => 'b-good', 'cancelled' => '',
-        // service requests
-        'new' => 'b-warn', 'under_review' => 'b-info', 'quoted' => 'b-info', 'rejected' => 'b-bad', 'converted' => 'b-good',
-        // warranty
-        'active' => 'b-good', 'expiring_soon' => 'b-warn', 'expired' => '', 'claimed' => 'b-info', 'void' => 'b-bad',
-        'submitted' => 'b-warn', 'in_repair' => 'b-info',
-        // purchase requests
-        'ordered' => 'b-info', 'received' => 'b-good',
+        // billing jobs
+        'open' => '', 'awaiting_approval' => 'b-warn', 'approved' => 'b-info', 'declined' => 'b-bad',
+        'invoiced' => 'b-serious', 'paid' => 'b-good', 'cancelled' => '',
+        // quote decisions
+        'rejected' => 'b-bad', 'withdrawn' => '',
+        // integration events
+        'pending' => 'b-warn', 'delivered' => 'b-good', 'failed' => 'b-bad', 'not_configured' => '',
+        // reminder / notification delivery
+        'sent' => 'b-good', 'duplicate' => '', 'unavailable' => '',
     ];
 
     public static function tone(?string $status): string
@@ -34,11 +33,6 @@ class OpsUi
         $label ??= ucwords(str_replace('_', ' ', (string) $status));
 
         return '<span class="badge ' . self::tone($status) . '">' . e($label) . '</span>';
-    }
-
-    public static function priority(?string $p): string
-    {
-        return '<span class="badge prio-' . e($p) . '">' . e(ucfirst((string) $p)) . '</span>';
     }
 
     public static function money($amount, ?int $currency_id = null): string

@@ -70,11 +70,14 @@ class CustomerMatcher
         $tail = $this->phoneTail($phone);
 
         if ($tail) {
-            $like = '%' . substr($tail, -7) . '%'; // coarse SQL filter, refined in PHP below
+            // Coarse SQL filter on the digits only (stored numbers may contain spaces, dashes,
+            // brackets or a + prefix), refined in PHP below.
+            $like = '%' . substr($tail, -7);
+            $digits = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(phone, ''), ' ', ''), '-', ''), '(', ''), ')', ''), '+', ''), '.', '')";
 
             ClientContact::query()
                 ->where('company_id', $company_id)
-                ->where('phone', 'like', $like)
+                ->whereRaw("{$digits} LIKE ?", [$like])
                 ->whereHas('client', fn ($q) => $q->where('is_deleted', false))
                 ->with('client.contacts')
                 ->limit(25)
@@ -85,7 +88,7 @@ class CustomerMatcher
             Client::query()
                 ->where('company_id', $company_id)
                 ->where('is_deleted', false)
-                ->where('phone', 'like', $like)
+                ->whereRaw("{$digits} LIKE ?", [$like])
                 ->with('contacts')
                 ->limit(25)
                 ->get()
@@ -150,6 +153,47 @@ class CustomerMatcher
         $strong = array_values(array_filter($candidates, fn ($c) => $c['strength'] === self::STRONG));
 
         return count($strong) === 1 ? $strong[0] : null;
+    }
+
+    /**
+     * Find-or-create a billing customer (validated input expected).
+     *
+     *  - exactly one strong match            -> "matched" (existing client, no duplicate created)
+     *  - other possible matches, no override -> "review" (candidates returned, nothing created)
+     *  - no match, or force_create            -> "created" (new client via ClientRepository)
+     *
+     * @return array{status:string, client:?Client, candidates:array}
+     */
+    public function resolve(Company $company, int $user_id, array $data, bool $forceCreate = false): array
+    {
+        $candidates = $this->findCandidates($company->id, $data['email'] ?? null, $data['phone'] ?? null, $data['customer_name'] ?? null, $data['address'] ?? null);
+
+        if (! $forceCreate && ($match = $this->autoMatch($candidates))) {
+            return ['status' => 'matched', 'client' => Client::query()->with('contacts')->find($match['client_id']), 'candidates' => $candidates];
+        }
+
+        if (! $forceCreate && $candidates) {
+            return ['status' => 'review', 'client' => null, 'candidates' => $candidates];
+        }
+
+        $client = $this->createClient($company, $user_id, $data);
+
+        AuditLogger::log($company->id, 'customer.created', $client, ['name' => $client->name, 'forced' => $forceCreate, 'possible_duplicates' => count($candidates)], $user_id);
+
+        IntegrationHub::emit($company, 'customer.created', ['client' => BillingPayloads::client($client)], $client);
+
+        return ['status' => 'created', 'client' => $client, 'candidates' => $candidates];
+    }
+
+    /** Validation rules for customer registration (console + API). */
+    public static function rules(): array
+    {
+        return [
+            'customer_name' => 'required|string|min:2|max:150',
+            'email' => 'nullable|required_without:phone|email:rfc|max:191',
+            'phone' => ['nullable', 'required_without:email', 'string', 'max:30', 'regex:/^\+?[0-9 ()\-]{7,30}$/'],
+            'address' => 'nullable|string|max:191',
+        ];
     }
 
     /**
