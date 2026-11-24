@@ -96,6 +96,63 @@ return [
                 'url' => env('PCFIX_SALES_WEBHOOK_URL'),
                 'events' => ['customer.*', 'invoice.*', 'payment.*'],
             ],
+            // Not a webhook: delivered by App\Services\Ops\Akaunting\AkauntingSync
+            // through Akaunting's REST API (see "akaunting" below).
+            'akaunting' => [
+                'label' => 'Akaunting (REST API)',
+                'driver' => 'akaunting',
+                'url' => null,
+                'events' => ['customer.*', 'invoice.*', 'payment.*', 'receipt.issued', 'credit.*'],
+            ],
+        ],
+    ],
+
+    /*
+     * One-way sync Invoice Ninja -> Akaunting 3.2.x (customers, issued sales
+     * invoices, successful payments). Invoice Ninja is the source of truth;
+     * nothing is read back except to verify what was written. Synced records are
+     * never deleted or cancelled automatically: deletions, voids, refunds and
+     * credit notes are flagged for manual review.
+     *
+     * Every Akaunting id below must come from the Akaunting administrator; none
+     * is guessed. A missing mapping stops the sync with a configuration error.
+     */
+    'akaunting' => [
+        'enabled' => (bool) env('AKAUNTING_ENABLED', false),
+        // e.g. https://accounting.example.com (with or without /api). HTTPS is required;
+        // plain http is only accepted for localhost test instances.
+        'base_url' => env('AKAUNTING_BASE_URL'),
+        'username' => env('AKAUNTING_USERNAME'),     // dedicated Akaunting API user (read-api permission)
+        'password' => env('AKAUNTING_PASSWORD'),
+        'company_id' => env('AKAUNTING_COMPANY_ID'),  // sent as the X-Company header
+        'timeout' => (int) env('AKAUNTING_TIMEOUT', 30),
+        'retry_attempts' => (int) env('AKAUNTING_RETRY_ATTEMPTS', 5),
+        // Sync right after the billing change (after the HTTP response is sent);
+        // otherwise only the 5-minute pcfix:integrations run delivers.
+        'deliver_immediately' => (bool) env('AKAUNTING_DELIVER_IMMEDIATELY', true),
+        // Payments are synced one at a time per company; seconds to wait for the previous one.
+        'lock_wait' => (int) env('AKAUNTING_LOCK_WAIT', 120),
+
+        'income_category_id' => env('AKAUNTING_INCOME_CATEGORY_ID'),
+
+        // Catalogue items: "PRODUCT_KEY=item_id,..." plus an optional item for
+        // lines whose product key is not mapped (or empty).
+        'item_map' => env('AKAUNTING_ITEM_MAP', ''),
+        'default_item_id' => env('AKAUNTING_DEFAULT_ITEM_ID'),
+
+        // Taxes: "NAME@RATE=tax_id,..." e.g. "VAT@12=3". Inclusive-tax invoices use the second map.
+        'tax_map' => env('AKAUNTING_TAX_MAP', ''),
+        'inclusive_tax_map' => env('AKAUNTING_INCLUSIVE_TAX_MAP', ''),
+
+        // Billing payment method => Akaunting bank account id + offline payment method code
+        // (Akaunting Settings > Offline Payments, e.g. "offline-payments.cash.1").
+        'methods' => [
+            'cash' => ['account_id' => env('AKAUNTING_ACCOUNT_CASH_ID'), 'payment_method' => env('AKAUNTING_METHOD_CASH')],
+            'bank_transfer' => ['account_id' => env('AKAUNTING_ACCOUNT_BANK_ID'), 'payment_method' => env('AKAUNTING_METHOD_BANK')],
+            'gcash' => ['account_id' => env('AKAUNTING_ACCOUNT_GCASH_ID'), 'payment_method' => env('AKAUNTING_METHOD_GCASH')],
+            'maya' => ['account_id' => env('AKAUNTING_ACCOUNT_MAYA_ID'), 'payment_method' => env('AKAUNTING_METHOD_MAYA')],
+            'check' => ['account_id' => env('AKAUNTING_ACCOUNT_CHECK_ID'), 'payment_method' => env('AKAUNTING_METHOD_CHECK')],
+            'card' => ['account_id' => env('AKAUNTING_ACCOUNT_CARD_ID'), 'payment_method' => env('AKAUNTING_METHOD_CARD')],
         ],
     ],
 

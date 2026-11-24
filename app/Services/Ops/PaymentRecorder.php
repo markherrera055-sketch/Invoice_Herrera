@@ -89,7 +89,8 @@ class PaymentRecorder
 
             // Receipt after the payment exists; the PaymentWasCreated listener skipped it.
             // Invoice Ninja was told not to email (email_receipt=false), so the choice is ours.
-            $this->receipts->issue($payment, array_key_exists('email_receipt', $data) ? (bool) $data['email_receipt'] : (bool) config('pcfix.receipts.auto_email'));
+            // The method key is kept on the receipt: GCash and Maya share one payment type.
+            $this->receipts->issue($payment, array_key_exists('email_receipt', $data) ? (bool) $data['email_receipt'] : (bool) config('pcfix.receipts.auto_email'), $data['method']);
 
             app(PaymentEvents::class)->paymentReceived($payment);
 

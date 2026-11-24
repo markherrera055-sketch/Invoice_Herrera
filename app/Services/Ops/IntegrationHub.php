@@ -4,6 +4,8 @@ namespace App\Services\Ops;
 
 use App\Models\Company;
 use App\Models\Ops\IntegrationEvent;
+use App\Services\Ops\Akaunting\AkauntingException;
+use App\Services\Ops\Akaunting\AkauntingSync;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -22,6 +24,9 @@ use Illuminate\Support\Str;
  *    max_attempts.
  *  - When no target subscribes to an event it is still recorded as
  *    "not_configured", so the console shows what would have been sent.
+ *  - Targets with a "driver" (Akaunting) are delivered by code instead of a
+ *    webhook POST: AkauntingSync pushes the subject's current state through
+ *    the Akaunting REST API. Problems a retry cannot fix fail immediately.
  *
  * Event delivery never throws into the billing flow.
  */
@@ -29,10 +34,22 @@ class IntegrationHub
 {
     private const BACKOFF_MINUTES = [1, 5, 15, 60, 240, 720];
 
-    public static function emit(Company $company, string $event, array $data, ?Model $subject = null): void
+    /**
+     * @param string[]|null $only restrict to these targets; nothing is recorded when none of them is active
+     */
+    public static function emit(Company $company, string $event, array $data, ?Model $subject = null, ?array $only = null): void
     {
         try {
             $targets = self::targetsFor($event);
+
+            if ($only !== null) {
+                $targets = array_intersect_key($targets, array_flip($only));
+
+                if (! $targets) {
+                    return;
+                }
+            }
+
             $uuid = (string) Str::uuid();
             $rows = [];
 
@@ -64,10 +81,14 @@ class IntegrationHub
                 }
             }
 
-            if ($rows && config('pcfix.integrations.deliver_immediately')) {
+            if ($rows) {
                 DB::afterCommit(function () use ($rows) {
                     foreach (IntegrationEvent::query()->whereIn('id', $rows)->get() as $row) {
-                        self::deliver($row);
+                        if (self::driverOf($row->target)) {
+                            self::deliverDriverSoon($row);
+                        } elseif (config('pcfix.integrations.deliver_immediately')) {
+                            self::deliver($row);
+                        }
                     }
                 });
             }
@@ -84,7 +105,7 @@ class IntegrationHub
         $out = [];
 
         foreach ((array) config('pcfix.integrations.targets') as $name => $target) {
-            if (empty($target['url'])) {
+            if (! self::targetActive($target)) {
                 continue;
             }
 
@@ -99,6 +120,51 @@ class IntegrationHub
         return $out;
     }
 
+    private static function targetActive(array $target): bool
+    {
+        return match ($target['driver'] ?? null) {
+            'akaunting' => AkauntingSync::enabled(),
+            null => ! empty($target['url']),
+            default => false,
+        };
+    }
+
+    public static function driverOf(?string $target): ?string
+    {
+        return config('pcfix.integrations.targets.' . $target . '.driver');
+    }
+
+    private static function maxAttempts(IntegrationEvent $row): int
+    {
+        return self::driverOf($row->target) === 'akaunting'
+            ? max(1, (int) config('pcfix.akaunting.retry_attempts', 5))
+            : (int) config('pcfix.integrations.max_attempts', 6);
+    }
+
+    /**
+     * Akaunting calls can take several requests: in a web request they run after
+     * the response has been sent; in the console (scheduler, queue, tests) now.
+     */
+    private static function deliverDriverSoon(IntegrationEvent $row): void
+    {
+        if (! config('pcfix.akaunting.deliver_immediately', true)) {
+            return; // the pcfix:integrations schedule delivers it
+        }
+
+        $id = $row->id;
+        $run = function () use ($id) {
+            try {
+                if ($row = IntegrationEvent::query()->find($id)) {
+                    self::deliver($row);
+                }
+            } catch (\Throwable $e) {
+                Log::error('PCFix driver delivery failed: ' . $e->getMessage(), ['row' => $id]);
+            }
+        };
+
+        app()->runningInConsole() ? $run() : app()->terminating($run);
+    }
+
     public static function sign(string $body): ?string
     {
         $secret = (string) config('pcfix.integrations.secret');
@@ -109,8 +175,16 @@ class IntegrationHub
     /** Attempt one delivery. Returns true when the target acknowledged it (2xx). */
     public static function deliver(IntegrationEvent $row): bool
     {
-        if ($row->status === 'delivered' || ! $row->url) {
-            return $row->status === 'delivered';
+        if ($row->status === 'delivered') {
+            return true;
+        }
+
+        if (self::driverOf($row->target)) {
+            return self::deliverWithDriver($row);
+        }
+
+        if (! $row->url) {
+            return false;
         }
 
         $body = json_encode($row->payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
@@ -149,9 +223,40 @@ class IntegrationHub
             $row->last_error = mb_substr($e->getMessage(), 0, 500);
         }
 
-        $max = (int) config('pcfix.integrations.max_attempts', 6);
+        return self::scheduleRetry($row, true);
+    }
 
-        if ($row->attempts >= $max) {
+    private static function deliverWithDriver(IntegrationEvent $row): bool
+    {
+        $row->attempts++;
+
+        try {
+            AkauntingSync::make()->deliver($row);
+
+            $row->status = 'delivered';
+            $row->delivered_at = now();
+            $row->next_attempt_at = null;
+            $row->last_error = null;
+            $row->response_code = null;
+            $row->save();
+
+            return true;
+        } catch (AkauntingException $e) {
+            $row->last_error = mb_substr($e->getMessage(), 0, 1000);
+            $row->response_code = $e->status;
+
+            return self::scheduleRetry($row, $e->retryable);
+        } catch (\Throwable $e) {
+            // lock timeouts, database hiccups: transient
+            $row->last_error = mb_substr($e->getMessage(), 0, 500);
+
+            return self::scheduleRetry($row, true);
+        }
+    }
+
+    private static function scheduleRetry(IntegrationEvent $row, bool $retryable): bool
+    {
+        if (! $retryable || $row->attempts >= self::maxAttempts($row)) {
             $row->status = 'failed';
             $row->next_attempt_at = null;
         } else {
@@ -190,7 +295,7 @@ class IntegrationHub
             return true;
         }
 
-        if (! $row->url) {
+        if (! $row->url && ! self::driverOf($row->target)) {
             return false; // no target was configured when the event happened
         }
 

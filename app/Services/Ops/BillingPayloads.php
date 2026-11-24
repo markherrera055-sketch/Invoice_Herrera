@@ -143,6 +143,7 @@ class BillingPayloads
             'amount' => round((float) $payment->amount, 2),
             'refunded' => round((float) $payment->refunded, 2),
             'type_id' => $payment->type_id,
+            'method' => PaymentMethods::forPayment($payment, $receipt), // cash, bank_transfer, gcash, maya, check, card (null if unknown)
             'transaction_reference' => $payment->transaction_reference,
             'client_id' => self::id($payment->client_id),
             'receipt_number' => $receipt?->receipt_number,

@@ -113,6 +113,10 @@ Envelope: `{id, event, occurred_at, source, company_key, data}`; headers `X-PCFi
 service system ← `quote.* invoice.* payment.* job.*`; Akaunting ← `customer.* invoice.* payment.* receipt.*`;
 sales ← `customer.* invoice.* payment.*`.
 
+Akaunting is additionally integrated through its REST API (outbox target `akaunting`): customers, issued
+invoices and payments are written to Akaunting, read back and reconciled. See
+[AKAUNTING_INTEGRATION.md](AKAUNTING_INTEGRATION.md).
+
 ---
 
 ## 4. Roles (server-side Gates `ops.*`)

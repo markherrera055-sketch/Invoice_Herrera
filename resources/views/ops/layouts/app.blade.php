@@ -20,6 +20,7 @@
         ],
         'Integration' => [
             ['Integration Events', 'ops.integrations.index', ['ops.integrations.index', 'ops.integrations.show'], 'integrations.view'],
+            ['Akaunting Sync', 'ops.akaunting.index', 'ops.akaunting.*', 'integrations.view'],
             ['API Reference', 'ops.integrations.api', 'ops.integrations.api', 'integrations.view'],
         ],
         'Administration' => [

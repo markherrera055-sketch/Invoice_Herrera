@@ -19,6 +19,8 @@ class OpsUi
         'rejected' => 'b-bad', 'withdrawn' => '',
         // integration events
         'pending' => 'b-warn', 'delivered' => 'b-good', 'failed' => 'b-bad', 'not_configured' => '',
+        // Akaunting sync
+        'synced' => 'b-good', 'skipped' => '', 'mismatch' => 'b-serious', 'needs_review' => 'b-warn', 'reviewed' => 'b-info',
         // reminder / notification delivery
         'sent' => 'b-good', 'duplicate' => '', 'unavailable' => '',
     ];

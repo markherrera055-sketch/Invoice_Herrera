@@ -7,6 +7,7 @@ use App\Events\Payment\PaymentWasCreated;
 use App\Events\Quote\QuoteWasApproved;
 use App\Events\Quote\QuoteWasMarkedApproved;
 use App\Events\Quote\QuoteWasRejected;
+use App\Listeners\Ops\AkauntingSyncListener;
 use App\Listeners\Ops\InvoiceCreatedListener;
 use App\Listeners\Ops\PaymentReceivedListener;
 use App\Listeners\Ops\QuoteDecisionListener;
@@ -42,6 +43,11 @@ class PCFixServiceProvider extends ServiceProvider
         Event::listen(PaymentWasCreated::class, [PaymentReceivedListener::class, 'handle']);
         Event::listen(InvoiceWasCreated::class, [InvoiceCreatedListener::class, 'handle']);
 
+        // Customer / invoice / payment changes -> Akaunting (one-way, only when AKAUNTING_ENABLED).
+        foreach (AkauntingSyncListener::events() as $event) {
+            Event::listen($event, [AkauntingSyncListener::class, 'handle']);
+        }
+
         $this->app->booted(function () {
             $schedule = $this->app->make(Schedule::class);
             $schedule->command('pcfix:daily')->dailyAt('08:00')->name('pcfix-daily')->withoutOverlapping();
@@ -60,6 +66,7 @@ class PCFixServiceProvider extends ServiceProvider
             $this->commands([
                 \App\Console\Commands\PCFixDaily::class,
                 \App\Console\Commands\PCFixIntegrations::class,
+                \App\Console\Commands\PCFixAkaunting::class,
             ]);
         }
     }

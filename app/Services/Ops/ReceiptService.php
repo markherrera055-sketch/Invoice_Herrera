@@ -47,8 +47,10 @@ class ReceiptService
      *
      * @param bool|null $email true = email it, false = do not, null = decide from
      *                         the native settings (email only if Invoice Ninja did not)
+     * @param string|null $method billing payment method key (cash, gcash, maya, ...);
+     *                            derived from the payment type when not given
      */
-    public function issue(Payment $payment, ?bool $email = null): ?Receipt
+    public function issue(Payment $payment, ?bool $email = null, ?string $method = null): ?Receipt
     {
         if (! in_array((int) $payment->status_id, [Payment::STATUS_COMPLETED, Payment::STATUS_PARTIALLY_REFUNDED], true) || $payment->is_deleted || (float) $payment->amount <= 0) {
             return null;
@@ -56,12 +58,19 @@ class ReceiptService
 
         $existing = Receipt::query()->where('payment_id', $payment->id)->first();
 
+        $method = PaymentMethods::isKnown($method) ? $method : PaymentMethods::fromType((int) $payment->type_id);
+
         if ($existing) {
+            if (! $existing->method && $method) {
+                $existing->method = $method;
+                $existing->save();
+            }
+
             return $existing;
         }
 
         try {
-            $receipt = DB::transaction(function () use ($payment) {
+            $receipt = DB::transaction(function () use ($payment, $method) {
                 $receipt = new Receipt();
                 $receipt->company_id = $payment->company_id;
                 $receipt->payment_id = $payment->id;
@@ -69,6 +78,7 @@ class ReceiptService
                 $receipt->receipt_number = OpsSequence::next($payment->company_id, (string) config('pcfix.receipts.prefix', 'OR'));
                 $receipt->amount = (float) $payment->amount;
                 $receipt->currency_id = $payment->currency_id ?: null;
+                $receipt->method = $method;
                 $receipt->issued_at = now();
                 $receipt->save();
 

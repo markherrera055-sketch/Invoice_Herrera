@@ -12,8 +12,13 @@
     @foreach ($targets as $name => $t)
         <div class="card stat">
             <div class="label">{{ $t['label'] }}</div>
-            <div class="value" style="font-size:15px">{!! $t['url'] ? '<span class="badge b-good">Connected</span>' : '<span class="badge">No URL configured</span>' !!}</div>
-            <div class="sub">Events: {{ implode(', ', $t['events']) }}<br><span class="mono">PCFIX_{{ strtoupper($name) }}_WEBHOOK_URL</span></div>
+            @if (($t['driver'] ?? null) === 'akaunting')
+                <div class="value" style="font-size:15px">{!! config('pcfix.akaunting.enabled') ? '<span class="badge b-good">Enabled</span>' : '<span class="badge">Disabled</span>' !!}</div>
+                <div class="sub">REST API sync of {{ implode(', ', $t['events']) }}<br><a href="{{ route('ops.akaunting.index') }}">Akaunting sync status</a> · <span class="mono">AKAUNTING_ENABLED</span></div>
+            @else
+                <div class="value" style="font-size:15px">{!! $t['url'] ? '<span class="badge b-good">Connected</span>' : '<span class="badge">No URL configured</span>' !!}</div>
+                <div class="sub">Events: {{ implode(', ', $t['events']) }}<br><span class="mono">PCFIX_{{ strtoupper($name) }}_WEBHOOK_URL</span></div>
+            @endif
         </div>
     @endforeach
 </div>
@@ -37,7 +42,7 @@
                 <td>{!! OpsUi::badge($e->status, $e->status === 'not_configured' ? 'No subscriber' : ucfirst($e->status)) !!}@if ($e->last_error)<br><small>{{ \Illuminate\Support\Str::limit($e->last_error, 80) }}</small>@endif</td>
                 <td>{{ $e->attempts }}@if ($e->next_attempt_at && $e->status === 'pending')<br><small>next {{ $e->next_attempt_at->diffForHumans() }}</small>@endif</td>
                 <td><small>{{ $e->created_at?->format('M j, g:i A') }}</small></td>
-                <td>@if (in_array($e->status, ['failed', 'pending']) && $e->url && in_array('integrations.manage', $opsAbilities))<form method="POST" action="{{ route('ops.integrations.retry', $e->hashed_id) }}">@csrf<button class="btn btn-sm">Retry now</button></form>@endif</td>
+                <td>@if (in_array($e->status, ['failed', 'pending']) && ($e->url || \App\Services\Ops\IntegrationHub::driverOf($e->target)) && in_array('integrations.manage', $opsAbilities))<form method="POST" action="{{ route('ops.integrations.retry', $e->hashed_id) }}">@csrf<button class="btn btn-sm">Retry now</button></form>@endif</td>
             </tr>
         @empty
             <tr><td colspan="6" class="empty">No events yet. Events are recorded when customers, quotations, invoices, payments and receipts change.</td></tr>

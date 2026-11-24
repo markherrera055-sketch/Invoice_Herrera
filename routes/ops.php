@@ -10,6 +10,7 @@
 */
 
 use App\Http\Controllers\Ops\AdminController;
+use App\Http\Controllers\Ops\AkauntingController;
 use App\Http\Controllers\Ops\AuthController;
 use App\Http\Controllers\Ops\BillingController;
 use App\Http\Controllers\Ops\BillingJobController;
@@ -68,6 +69,10 @@ Route::prefix('ops')->name('ops.')->group(function () {
 
         /* Integration with the other PCFix systems */
         Route::get('integrations', [IntegrationController::class, 'index'])->name('integrations.index')->middleware('can:ops.integrations.view');
+        Route::get('integrations/akaunting', [AkauntingController::class, 'index'])->name('akaunting.index')->middleware('can:ops.integrations.view');
+        Route::post('integrations/akaunting/check', [AkauntingController::class, 'check'])->name('akaunting.check')->middleware('can:ops.integrations.manage');
+        Route::post('integrations/akaunting/{id}/retry', [AkauntingController::class, 'retry'])->name('akaunting.retry')->middleware('can:ops.integrations.manage');
+        Route::post('integrations/akaunting/{id}/reviewed', [AkauntingController::class, 'reviewed'])->name('akaunting.reviewed')->middleware('can:ops.integrations.manage');
         Route::get('integrations/api', [IntegrationController::class, 'api'])->name('integrations.api')->middleware('can:ops.integrations.view');
         Route::get('integrations/{id}', [IntegrationController::class, 'show'])->name('integrations.show')->middleware('can:ops.integrations.view');
         Route::post('integrations/{id}/retry', [IntegrationController::class, 'retry'])->name('integrations.retry')->middleware('can:ops.integrations.manage');
