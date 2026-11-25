@@ -120,10 +120,22 @@ return [
     'akaunting' => [
         'enabled' => (bool) env('AKAUNTING_ENABLED', false),
         // e.g. https://accounting.example.com (with or without /api). HTTPS is required;
-        // plain http is only accepted for localhost test instances.
+        // plain http is only accepted for localhost test instances, or for the local
+        // end of the SSH tunnel when AKAUNTING_SSH_TUNNEL=true.
         'base_url' => env('AKAUNTING_BASE_URL'),
-        'username' => env('AKAUNTING_USERNAME'),     // dedicated Akaunting API user (read-api permission)
-        'password' => env('AKAUNTING_PASSWORD'),
+        // true: Akaunting is reached through the SSH tunnel on the billing host
+        // (AKAUNTING_BASE_URL=http://host.docker.internal:18080/api from the app container;
+        // Akaunting's http://127.0.0.1:18080/api is the EC2 host's view of the same listener,
+        // see docs/pcfix/AKAUNTING_INTEGRATION.md). Any other host is then refused.
+        'ssh_tunnel' => (bool) env('AKAUNTING_SSH_TUNNEL', false),
+        // Host header sent on every request (required with the tunnel): Akaunting only
+        // trusts its own host name, not "host.docker.internal:18080". Agreed: 52.63.128.244
+        'host_header' => env('AKAUNTING_HOST_HEADER'),
+        // API Key / API Token of the dedicated Akaunting API user (read-api permission),
+        // sent as HTTP Basic auth in the Authorization header, never in a URL.
+        // AKAUNTING_USERNAME / AKAUNTING_PASSWORD are still read as older names.
+        'username' => env('AKAUNTING_API_KEY') ?: env('AKAUNTING_USERNAME'),
+        'password' => env('AKAUNTING_API_TOKEN') ?: env('AKAUNTING_PASSWORD'),
         'company_id' => env('AKAUNTING_COMPANY_ID'),  // sent as the X-Company header
         'timeout' => (int) env('AKAUNTING_TIMEOUT', 30),
         'retry_attempts' => (int) env('AKAUNTING_RETRY_ATTEMPTS', 5),

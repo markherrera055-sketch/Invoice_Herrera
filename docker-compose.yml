@@ -19,6 +19,10 @@ services:
     volumes:
       - ./.env:/var/www/html/.env
       - app_storage:/var/www/html/storage
+    extra_hosts:
+      # The billing host as seen from this container: the Akaunting SSH tunnel
+      # listens there on the Docker bridge address (docs/pcfix/AKAUNTING_INTEGRATION.md)
+      - "host.docker.internal:host-gateway"
     depends_on:
       db:
         condition: service_healthy

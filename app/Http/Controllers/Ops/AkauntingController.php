@@ -66,7 +66,7 @@ class AkauntingController extends OpsController
     public function check()
     {
         try {
-            AkauntingClient::fromConfig()->get('ping');
+            AkauntingClient::fromConfig()->healthCheck();   // ping, then a company-scoped read
         } catch (AkauntingException $e) {
             return back()->withErrors(['akaunting' => 'Connection failed: ' . $e->getMessage()]);
         }

@@ -18,6 +18,21 @@ use RuntimeException;
  */
 class AkauntingException extends RuntimeException
 {
+    /** Nothing listens on the local tunnel end: the SSH tunnel is down (retried). */
+    public const KIND_TUNNEL_UNAVAILABLE = 'tunnel_unavailable';
+
+    /** Connected, but Akaunting gave no usable answer: down behind the tunnel, connection dropped, 502/503/504 (retried). */
+    public const KIND_API_UNAVAILABLE = 'api_unavailable';
+
+    /** Connect or response timeout (retried). */
+    public const KIND_TIMEOUT = 'timeout';
+
+    /** HTTP 401: API Key / API Token rejected (not retried). */
+    public const KIND_AUTH_FAILED = 'auth_failed';
+
+    /** HTTP 403: missing permission or company (not retried). */
+    public const KIND_FORBIDDEN = 'forbidden';
+
     public function __construct(
         string $message,
         public readonly bool $retryable = false,
@@ -25,6 +40,8 @@ class AkauntingException extends RuntimeException
         public readonly array $errors = [],
         public readonly ?string $hold = null,
         public readonly array $details = [],
+        /** Transport / auth failures: one of the KIND_* constants (null for other errors). */
+        public readonly ?string $kind = null,
     ) {
         parent::__construct($message);
     }

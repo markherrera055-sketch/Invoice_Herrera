@@ -12,6 +12,7 @@ use App\Models\Ops\AkauntingLink;
 use App\Models\Ops\IntegrationEvent;
 use App\Models\Ops\Receipt;
 use App\Repositories\InvoiceRepository;
+use App\Services\Ops\Akaunting\AkauntingClient;
 use App\Services\Ops\Akaunting\AkauntingException;
 use App\Services\Ops\Akaunting\AkauntingPayloads;
 use App\Services\Ops\Akaunting\AkauntingSync;
@@ -52,7 +53,8 @@ class AkauntingIntegrationTest extends TestCase
         Http::preventStrayRequests();
     }
 
-    private function enableAkaunting(array $override = []): FakeAkaunting
+    /** @param string $host where the fake API answers (the local tunnel end for the SSH tunnel tests) */
+    private function enableAkaunting(array $override = [], string $host = 'akaunting.pcfix.test'): FakeAkaunting
     {
         config(['pcfix.akaunting' => array_replace_recursive(config('pcfix.akaunting'), [
             'enabled' => true,
@@ -77,7 +79,56 @@ class AkauntingIntegrationTest extends TestCase
             ],
         ], $override)]);
 
-        return FakeAkaunting::install();
+        return FakeAkaunting::install($host);
+    }
+
+    /**
+     * Agreed shared contract: Akaunting documents the tunnel as http://127.0.0.1:18080/api,
+     * the EC2 host's view. Billing runs in Docker, so it reaches the same listener
+     * through the Docker gateway.
+     */
+    private const TUNNEL_ROOT = 'http://host.docker.internal:18080';
+
+    private const TUNNEL_URL = self::TUNNEL_ROOT . '/api';
+
+    /** API Key = the integration user's email; API Token = its generated password (may contain ":" and "#"). */
+    private const API_KEY = 'in-integration@pcfix-akaunting.test';
+
+    private const API_TOKEN = 'Gen3rated:t0ken#with$symbols';
+
+    /** The production arrangement: the app container calls the SSH tunnel's local end on the billing host. */
+    private const HOST_HEADER = '52.63.128.244';
+
+    private function enableTunnel(array $override = []): FakeAkaunting
+    {
+        $fake = $this->enableAkaunting(array_replace([
+            'ssh_tunnel' => true,
+            'base_url' => self::TUNNEL_URL,
+            'host_header' => self::HOST_HEADER,
+            'username' => self::API_KEY,
+            'password' => self::API_TOKEN,
+            'company_id' => '1',
+            'in_container' => true,
+        ], $override), 'host.docker.internal:18080');
+
+        $fake->trustedHost = self::HOST_HEADER;   // like Akaunting's trusted hosts: anything else is HTTP 500
+
+        return $fake;
+    }
+
+    /** @return string[] the API Key, the API Token and their Basic encoding */
+    private function secrets(): array
+    {
+        return [self::API_KEY, self::API_TOKEN, base64_encode(self::API_KEY . ':' . self::API_TOKEN)];
+    }
+
+    /** Every log line written from now on (message + context). */
+    private function captureLogs(): \ArrayObject
+    {
+        $logs = new \ArrayObject();
+        \Illuminate\Support\Facades\Event::listen(\Illuminate\Log\Events\MessageLogged::class, fn ($e) => $logs->append($e->message . ' ' . json_encode($e->context)));
+
+        return $logs;
     }
 
     private function sync(): AkauntingSync
@@ -611,6 +662,375 @@ class AkauntingIntegrationTest extends TestCase
 
         $notFound = new AkauntingException('GET /api/documents/X -> HTTP 500: No query results for model', false, 500);
         $this->assertTrue($notFound->isNotFound());
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* SSH tunnel (billing host -> Akaunting EC2)                          */
+    /* ------------------------------------------------------------------ */
+
+    /** Every request goes to the local tunnel end; API Key / Token only in the Authorization header, never in URLs, stored errors or logs */
+    public function test_ssh_tunnel_endpoint_carries_api_key_and_token_in_headers_only(): void
+    {
+        $fake = $this->enableTunnel();
+        $logs = $this->captureLogs();
+        AkauntingClient::fromConfig()->healthCheck();  // GET /api/ping, then the company-scoped read
+        $invoice = $this->issued($this->customer());
+
+        $this->pay($invoice, 1000, 'gcash');          // customer, invoice and payment, all through the tunnel
+        $this->assertSame('synced', $this->link('invoice', (string) $invoice->id)->status);
+        $this->assertSame('synced', $this->link('transaction', $this->txKey(Payment::query()->where('client_id', $invoice->client_id)->latest('id')->first(), $invoice))->status);
+        $this->assertCount(1, $fake->transactions);
+
+        // Failures write errors and logs: an authentication failure and a closed tunnel.
+        $fake->failNext('GET', '#^contacts$#', 401, ['message' => 'Invalid credentials.', 'status_code' => 401]);
+        IntegrationHub::emit($this->company, 'customer.updated', [], $this->customer(), ['akaunting']);
+        $fake->tunnel = 'down';
+        IntegrationHub::emit($this->company, 'customer.updated', [], $this->customer(), ['akaunting']);
+
+        $requests = collect(Http::recorded())->map(fn ($pair) => $pair[0]);
+        $this->assertGreaterThan(5, $requests->count());
+        $basic = 'Basic ' . base64_encode(self::API_KEY . ':' . self::API_TOKEN);
+
+        // Basic auth: user-id = integration user email, password = generated password (colons kept).
+        [$user, $password] = explode(':', base64_decode(substr($basic, 6)), 2);
+        $this->assertSame([self::API_KEY, self::API_TOKEN], [$user, $password]);
+        $this->assertSame(self::TUNNEL_URL . '/ping', $requests->first()->url());
+        $this->assertStringStartsWith(self::TUNNEL_URL . '/contacts?', $requests->get(1)->url());
+
+        foreach ($requests as $r) {
+            $this->assertStringStartsWith(self::TUNNEL_URL . '/', $r->url());
+            $this->assertStringNotContainsString('/api/api', $r->url());
+            $this->assertTrue($r->hasHeader('Authorization', $basic), $r->url());
+            $this->assertTrue($r->hasHeader('X-Company', '1'));
+            $this->assertSame([self::HOST_HEADER], $r->header('Host'), $r->url());   // Akaunting's host, not the tunnel address
+            $this->assertNull(parse_url($r->url(), PHP_URL_USER));
+
+            foreach ($this->secrets() as $secret) {
+                $this->assertStringNotContainsString($secret, urldecode($r->url()));
+            }
+        }
+
+        Http::assertNotSent(fn ($r) => str_contains($r->url(), '52.63.128.244'));
+
+        $stored = IntegrationEvent::query()->where('target', 'akaunting')->pluck('last_error')
+            ->merge(AkauntingLink::query()->pluck('last_error'))->filter()->implode("\n");
+        $logged = implode("\n", $logs->getArrayCopy());
+        $this->assertStringContainsString('AKAUNTING_API_KEY', $stored);       // 401 explained
+        $this->assertStringContainsString('SSH tunnel unavailable', $stored);  // tunnel down explained
+        $this->assertStringContainsString('SSH tunnel unavailable', $logged);  // the capture works
+
+        foreach ($this->secrets() as $secret) {
+            $this->assertStringNotContainsString($secret, $stored);
+            $this->assertStringNotContainsString($secret, $logged);
+        }
+
+        $this->assertSame([], $fake->violations);
+    }
+
+    /** Writes go only to contacts, documents and invoice transactions, with only the agreed Akaunting fields (mocked; no production write) */
+    public function test_only_supported_fields_are_written_to_supported_endpoints(): void
+    {
+        $fake = $this->enableTunnel();
+        $invoice = $this->issued($this->customer());
+        $this->pay($invoice, 1000, 'gcash');
+        $customer = $invoice->client->fresh();
+        $customer->name = 'Renamed ' . $customer->name;
+        $customer->save();
+        $this->sync()->syncClient($customer->fresh());          // an update (PUT) as well
+
+        $allowed = [
+            'contacts' => ['type', 'name', 'email', 'phone', 'tax_number', 'address', 'city', 'state', 'zip_code', 'country', 'currency_code', 'reference'],
+            'documents' => ['type', 'document_number', 'order_number', 'status', 'issued_at', 'due_at', 'amount', 'currency_code', 'currency_rate', 'contact_id', 'contact_name', 'contact_email', 'contact_phone', 'contact_tax_number', 'category_id', 'notes', 'items', 'totals'],
+            'transactions' => ['type', 'number', 'account_id', 'paid_at', 'amount', 'currency_code', 'currency_rate', 'document_id', 'contact_id', 'category_id', 'payment_method', 'reference', 'description'],
+        ];
+        $itemFields = ['item_id', 'name', 'description', 'quantity', 'price', 'discount', 'discount_type', 'tax_ids'];
+        $totalFields = ['code', 'name', 'amount', 'operator'];
+
+        $writes = collect(Http::recorded())->map(fn ($p) => $p[0])->filter(fn ($r) => $r->method() !== 'GET')->values();
+        $this->assertGreaterThanOrEqual(4, $writes->count());
+        $this->assertTrue($writes->contains(fn ($r) => $r->method() === 'PUT'));
+
+        foreach ($writes as $r) {
+            $path = trim(substr((string) parse_url($r->url(), PHP_URL_PATH), strlen('/api/')), '/');
+            $this->assertContains($r->method(), ['POST', 'PUT'], $path);
+            $this->assertMatchesRegularExpression('#^(contacts|documents)(/\d+)?$|^documents/\d+/transactions(/\d+)?$#', $path);
+            $kind = str_contains($path, '/transactions') ? 'transactions' : explode('/', $path)[0];
+
+            $body = $r->data();
+            $this->assertSame([], array_values(array_diff(array_keys($body), $allowed[$kind])), "{$r->method()} {$path}");
+            $this->assertArrayNotHasKey('company_id', $body);   // company only via the X-Company header
+
+            foreach ((array) ($body['items'] ?? []) as $item) {
+                $this->assertSame([], array_values(array_diff(array_keys($item), $itemFields)));
+            }
+
+            foreach ((array) ($body['totals'] ?? []) as $total) {
+                $this->assertSame([], array_values(array_diff(array_keys($total), $totalFields)));
+            }
+
+            foreach ($this->secrets() as $secret) {
+                $this->assertStringNotContainsString($secret, json_encode($body));
+            }
+        }
+
+        $this->assertCount(1, $fake->contacts);
+        $this->assertCount(1, $fake->documents);
+        $this->assertCount(1, $fake->transactions);
+        $this->assertSame([1], array_values(array_unique(array_column($fake->documents, 'company_id'))));   // all written into X-Company 1
+        $this->assertSame([], $fake->violations);   // no deletes, no unscoped requests
+    }
+
+    /** Tunnel mode accepts only the local tunnel end; credentials or queries in the URL are refused before any request */
+    public function test_ssh_tunnel_configuration_is_enforced(): void
+    {
+        $this->enableTunnel();
+        $this->assertSame([], $this->sync()->configurationErrors());
+
+        $errors = fn (array $c) => implode(' | ', (new AkauntingClient(array_replace(config('pcfix.akaunting'), $c)))->configurationErrors());
+
+        // Akaunting's documented endpoint is the EC2 host's view; inside the container 127.0.0.1 is the container.
+        $this->assertStringContainsString('Use http://host.docker.internal:18080/api', $errors(['base_url' => 'http://127.0.0.1:18080/api']));
+        $this->assertStringContainsString('Docker container', $errors(['base_url' => 'http://localhost:18080/api']));
+        $this->assertSame('', $errors(['base_url' => 'http://127.0.0.1:18080/api', 'in_container' => false]));   // a tool run on the host itself
+
+        $this->assertStringContainsString('local end of the SSH tunnel', $errors(['base_url' => 'http://52.63.128.244']));
+        $this->assertStringContainsString('local end of the SSH tunnel', $errors(['base_url' => 'https://52.63.128.244/api']));
+        $this->assertStringContainsString('https://', $errors(['ssh_tunnel' => false]));    // plain http without the tunnel flag
+        $this->assertStringContainsString('must not contain credentials', $errors(['base_url' => 'http://user:secret@host.docker.internal:18080/api']));
+        $this->assertStringContainsString('must not contain credentials', $errors(['base_url' => self::TUNNEL_URL . '?api_token=x']));
+        $this->assertStringContainsString('must not contain ":"', $errors(['username' => 'in-integration:x@pcfix-akaunting.test']));
+
+        // Host header: required with the tunnel, bare host[:port] only (no scheme, path, spaces or header injection).
+        $this->assertStringContainsString('AKAUNTING_HOST_HEADER must be set', $errors(['host_header' => null]));
+        $this->assertSame('', $errors(['host_header' => '52.63.128.244:80']));
+        foreach (['http://52.63.128.244', '52.63.128.244/api', 'a b', "52.63.128.244\r\nX-Evil: 1"] as $bad) {
+            $this->assertStringContainsString('bare host name or IP', $errors(['host_header' => $bad]), json_encode($bad));
+        }
+
+        // "/api", "/api/" or no suffix: every request goes to <root>/api/<path>, never /api/api.
+        foreach ([self::TUNNEL_URL, self::TUNNEL_URL . '/', self::TUNNEL_ROOT] as $base) {
+            $this->assertSame('', $errors(['base_url' => $base]), $base);
+            (new AkauntingClient(array_replace(config('pcfix.akaunting'), ['base_url' => $base])))->get('ping');
+            $this->assertSame(self::TUNNEL_URL . '/ping', collect(Http::recorded())->last()[0]->url(), $base);
+        }
+
+        $sent = count(Http::recorded());
+
+        // A refused configuration sends nothing and is not retried.
+        config(['pcfix.akaunting.base_url' => 'http://52.63.128.244']);
+        $client = $this->customer();
+        IntegrationHub::emit($this->company, 'customer.updated', [], $client, ['akaunting']);
+        $row = $this->lastRow('Client', $client->id);
+        $this->assertSame('failed', $row->status);
+        $this->assertNull($row->next_attempt_at);
+        $this->assertSame($sent, count(Http::recorded()));
+
+        // API Key / API Token come from the environment; the older variable names still work.
+        $read = function (array $env): array {
+            foreach ($env as $k => $v) {
+                $_SERVER[$k] = $_ENV[$k] = $v;
+            }
+
+            try {
+                return (require config_path('pcfix.php'))['akaunting'];
+            } finally {
+                foreach (array_keys($env) as $k) {
+                    unset($_SERVER[$k], $_ENV[$k]);
+                }
+            }
+        };
+
+        $cfg = $read(['AKAUNTING_API_KEY' => 'env-key', 'AKAUNTING_API_TOKEN' => 'env-token', 'AKAUNTING_USERNAME' => 'old-user', 'AKAUNTING_SSH_TUNNEL' => 'true']);
+        $this->assertSame(['env-key', 'env-token', true], [$cfg['username'], $cfg['password'], $cfg['ssh_tunnel']]);
+        $cfg = $read(['AKAUNTING_API_KEY' => '', 'AKAUNTING_API_TOKEN' => '', 'AKAUNTING_USERNAME' => 'old-user', 'AKAUNTING_PASSWORD' => 'old-pass']);
+        $this->assertSame(['old-user', 'old-pass'], [$cfg['username'], $cfg['password']]);
+    }
+
+    /** Tunnel down, Akaunting down behind the tunnel, timeout, 503 and 401 are told apart; the check command explains them */
+    public function test_tunnel_failures_are_classified_and_reported_by_check(): void
+    {
+        $fake = $this->enableTunnel(['enabled' => false]);
+        $client = new AkauntingClient(array_replace(config('pcfix.akaunting'), ['enabled' => true]));
+        $ping = function () use ($client) {
+            try {
+                $client->get('ping');
+
+                return 'ok';
+            } catch (AkauntingException $e) {
+                return [$e->kind, $e->retryable, $e->getMessage()];
+            }
+        };
+
+        $this->assertSame('ok', $ping());
+
+        $fake->tunnel = 'down';
+        [$kind, $retry, $msg] = $ping();
+        $this->assertSame([AkauntingException::KIND_TUNNEL_UNAVAILABLE, true], [$kind, $retry]);
+        $this->assertStringContainsString('SSH tunnel unavailable: nothing accepted the connection at host.docker.internal:18080', $msg);
+
+        $fake->tunnel = 'remote_down';
+        [$kind, $retry, $msg] = $ping();
+        $this->assertSame([AkauntingException::KIND_API_UNAVAILABLE, true], [$kind, $retry]);
+        $this->assertStringContainsString('no HTTP response', $msg);
+
+        $fake->tunnel = null;
+        $fake->failNext('GET', '#^ping$#', 'timeout');
+        [$kind, $retry, $msg] = $ping();
+        $this->assertSame([AkauntingException::KIND_TIMEOUT, true], [$kind, $retry]);
+        $this->assertStringContainsString('timed out', $msg);
+
+        $fake->failNext('GET', '#^ping$#', 503, ['message' => 'Service Unavailable']);
+        [$kind, $retry] = $ping();
+        $this->assertSame([AkauntingException::KIND_API_UNAVAILABLE, true], [$kind, $retry]);
+
+        $fake->failNext('GET', '#^ping$#', 401, ['message' => 'Invalid credentials.', 'status_code' => 401]);
+        [$kind, $retry, $msg] = $ping();
+        $this->assertSame([AkauntingException::KIND_AUTH_FAILED, false], [$kind, $retry]);
+        $this->assertStringContainsString('AKAUNTING_API_KEY / AKAUNTING_API_TOKEN', $msg);
+
+        $fake->failNext('GET', '#^ping$#', 403, ['message' => 'This action is unauthorized.', 'status_code' => 403]);
+        [$kind, $retry] = $ping();
+        $this->assertSame([AkauntingException::KIND_FORBIDDEN, false], [$kind, $retry]);
+
+        $fake->failNext('GET', '#^ping$#', 500, ['message' => 'Server Error', 'status_code' => 500]);
+        [$kind, $retry] = $ping();
+        $this->assertSame([null, true], [$kind, $retry]);                         // generic 500: transient
+
+        $fake->failNext('GET', '#^ping$#', 502, ['message' => 'Bad Gateway']);
+        [$kind, $retry] = $ping();
+        $this->assertSame([AkauntingException::KIND_API_UNAVAILABLE, true], [$kind, $retry]);
+
+        // Wrong Host header: Akaunting's trusted-hosts check answers 500; not retried, cause named.
+        $wrongHost = new AkauntingClient(array_replace(config('pcfix.akaunting'), ['enabled' => true, 'host_header' => 'host.docker.internal']));
+        try {
+            $wrongHost->get('ping');
+            $this->fail('an untrusted Host header must fail');
+        } catch (AkauntingException $e) {
+            $this->assertSame([500, false], [$e->status, $e->retryable]);
+            $this->assertStringContainsString('Untrusted Host', $e->getMessage());
+            $this->assertStringContainsString('set AKAUNTING_HOST_HEADER', $e->getMessage());
+        }
+
+        // Company check: data that belongs to another company than X-Company is refused.
+        $this->assertSame(['company_id' => 1, 'verified_rows' => 0], $client->companyCheck());   // nothing to compare yet
+        $fake->contacts[900] = ['id' => 900, 'company_id' => 1, 'type' => 'customer', 'name' => 'Existing', 'reference' => 'X'];
+        $this->assertSame(['company_id' => 1, 'verified_rows' => 1], $client->companyCheck());
+        $fake->contacts[900]['company_id'] = 2;
+        try {
+            $client->companyCheck();
+            $this->fail('data of another company must be refused');
+        } catch (AkauntingException $e) {
+            $this->assertSame(AkauntingException::KIND_FORBIDDEN, $e->kind);
+            $this->assertStringContainsString('company #2, not company #1', $e->getMessage());
+        }
+        unset($fake->contacts[900]);
+
+        // pcfix:akaunting check (works while the sync is disabled)
+        $this->withoutMockingConsoleOutput();
+        $fake->tunnel = 'down';
+        $this->assertSame(1, \Illuminate\Support\Facades\Artisan::call('pcfix:akaunting', ['action' => 'check']));
+        $out = \Illuminate\Support\Facades\Artisan::output();
+        $this->assertStringContainsString('Transport: SSH tunnel, local end host.docker.internal:18080   Host header: 52.63.128.244   X-Company: 1', $out);
+        $this->assertStringContainsString('SSH tunnel unavailable', $out);
+        $this->assertStringContainsString('systemctl status akaunting-tunnel', $out);
+
+        $fake->tunnel = null;
+        $this->assertSame(0, \Illuminate\Support\Facades\Artisan::call('pcfix:akaunting', ['action' => 'check']));
+        $out .= $healthy = \Illuminate\Support\Facades\Artisan::output();
+        $this->assertStringContainsString('SSH tunnel up, Akaunting API answering', $healthy);
+        $this->assertStringContainsString('API Key / API Token accepted by GET /api/ping', $healthy);
+        $this->assertStringContainsString('Company #1 accessible (X-Company header, customer scope)', $healthy);
+
+        // ping passes but the user may not use the company named in X-Company: the check fails and says so.
+        $fake->failNext('GET', '#^contacts$#', 403, ['message' => 'This action is unauthorized.', 'status_code' => 403]);
+        $this->assertSame(1, \Illuminate\Support\Facades\Artisan::call('pcfix:akaunting', ['action' => 'check']));
+        $out .= $forbidden = \Illuminate\Support\Facades\Artisan::output();
+        $this->assertStringContainsString('Authenticated', $forbidden);
+        $this->assertStringNotContainsString('accessible', $forbidden);
+        $this->assertStringContainsString('company #1 (X-Company)', $forbidden);
+
+        // The billing console's Check button runs the same two-step health check.
+        $fake->failNext('GET', '#^contacts$#', 403, ['message' => 'This action is unauthorized.', 'status_code' => 403]);
+        try {
+            $client->healthCheck();
+            $this->fail('healthCheck must fail when the company is not accessible');
+        } catch (AkauntingException $e) {
+            $this->assertSame(AkauntingException::KIND_FORBIDDEN, $e->kind);
+        }
+
+        foreach ($this->secrets() as $secret) {
+            $this->assertStringNotContainsString($secret, $out);
+        }
+
+        $this->assertSame(0, $fake->count('POST', '#.*#') + $fake->count('PUT', '#.*#'));
+    }
+
+    /** Tunnel down, then dropped mid-write, then Akaunting down behind it: retried, recovered, never duplicated, always read back */
+    public function test_tunnel_disconnection_is_retried_and_recovers_without_duplicates(): void
+    {
+        $fake = $this->enableTunnel();
+        $customer = $this->customer();
+
+        // 1. Tunnel down: billing keeps working; the event waits in the outbox.
+        $fake->tunnel = 'down';
+        $invoice = $this->issued($customer);
+        IntegrationHub::emit($this->company, 'invoice.created', [], $invoice, ['akaunting']);
+        $row = $this->lastRow('Invoice', $invoice->id);
+        $this->assertSame('pending', $row->status);
+        $this->assertStringContainsString('SSH tunnel unavailable', $row->last_error);
+        $this->assertTrue($row->next_attempt_at->isFuture());
+        $this->assertSame([[], []], [$fake->contacts, $fake->documents]);
+
+        // 2. systemd restarts the tunnel; the next outbox run delivers on a new connection.
+        $fake->tunnel = null;
+        $this->travel(2)->minutes();
+        IntegrationHub::deliverDue();
+        $this->assertSame('delivered', $row->fresh()->status);
+        $this->assertCount(1, $fake->contacts);
+        $this->assertCount(1, $fake->documents);
+        $this->assertSame('synced', $this->link('invoice', (string) $invoice->id)->status);
+
+        // 3. The tunnel drops after Akaunting applied a payment: the retry adopts it.
+        $fake->failNext('POST', '#^documents/\d+/transactions$#', 'dropped');
+        $lastId = (int) IntegrationEvent::query()->max('id');
+        $gcash = $this->pay($invoice, 1000, 'gcash');            // receipt.issued, then payment.received
+        $rows = IntegrationEvent::query()->where('target', 'akaunting')->where('id', '>', $lastId)->orderBy('id')->get();
+        $this->assertGreaterThanOrEqual(2, $rows->count());
+        $prow = $rows->first();
+        $this->assertSame('pending', $prow->status);             // its response was lost with the tunnel
+        $this->assertStringContainsString('no HTTP response', $prow->last_error);
+        $this->assertSame('delivered', $rows->last()->status);   // the next event found the payment by its number
+        $this->assertCount(1, $fake->transactions);              // applied once in Akaunting
+
+        $this->travel(2)->minutes();
+        IntegrationHub::deliverDue();
+        $this->assertSame('delivered', $prow->fresh()->status);
+        $this->assertCount(1, $fake->transactions);              // adopted, not posted again
+        $this->assertSame(1, $fake->count('POST', '#^documents/\d+/transactions$#'));
+        $link = $this->link('transaction', $this->txKey($gcash, $invoice));
+        $this->assertSame('synced', $link->status);              // read back and reconciled
+        $this->assertSame([], $link->details['differences']);
+
+        // 4. Akaunting down behind a live tunnel: retried, then posted once.
+        $fake->tunnel = 'remote_down';
+        $maya = $this->pay($invoice, 5040, 'maya');
+        $mrow = $this->lastRow('Payment', $maya->id);
+        $this->assertSame('pending', $mrow->status);
+        $this->assertStringContainsString('Akaunting API unavailable through the SSH tunnel', $mrow->last_error);
+
+        $fake->tunnel = null;
+        $this->travel(2)->minutes();
+        IntegrationHub::deliverDue();
+        $this->assertSame('delivered', $mrow->fresh()->status);
+        $this->assertCount(2, $fake->transactions);
+        $this->assertSame('paid', $this->link('transaction', $this->txKey($maya, $invoice))->details['akaunting_status']);
+
+        // Forcing both payments through again after recovery creates nothing new.
+        $this->sync()->syncPayment($gcash->fresh(), true);
+        $this->sync()->syncPayment($maya->fresh(), true);
+        $this->assertCount(2, $fake->transactions);
+        $this->assertCount(1, $fake->documents);
+        $this->assertSame([], $fake->violations);
     }
 
     /* ------------------------------------------------------------------ */

@@ -438,7 +438,7 @@ class AkauntingSync
             $documentId = $this->syncInvoice($invoice->fresh() ?? $invoice);
         } catch (AkauntingException $e) {
             // The payment waits (failed, retried later); only the invoice itself is held for review.
-            throw $this->fail($link, new AkauntingException("Invoice {$invoice->number} must be in Akaunting first: " . $e->getMessage(), $e->retryable, $e->status));
+            throw $this->fail($link, new AkauntingException("Invoice {$invoice->number} must be in Akaunting first: " . $e->getMessage(), $e->retryable, $e->status, [], null, [], $e->kind));
         }
 
         if (! $documentId) {

@@ -34,6 +34,19 @@ class FakeAkaunting
 
     public array $violations = [];
 
+    /**
+     * Simulated SSH tunnel state: null = up; 'down' = nothing listens on the local
+     * end (connection refused); 'remote_down' = the tunnel accepts the connection
+     * but Akaunting behind it does not answer (empty reply).
+     */
+    public ?string $tunnel = null;
+
+    /** When set, any other Host header is refused like Laravel's trusted-hosts check (HTTP 500 "Untrusted Host"). */
+    public ?string $trustedHost = null;
+
+    /** Company of the current request (X-Company); stamped on created records as company_id. */
+    private int $company = 0;
+
     /** Read-only lookups used by `pcfix:akaunting check`: [path => [id => name]] */
     public array $lookups = [
         'categories' => [3 => 'Repair services'],
@@ -43,7 +56,8 @@ class FakeAkaunting
 
     private int $seq = 100;
 
-    public static function install(): self
+    /** @param string $host host[:port] the fake answers on, e.g. the local tunnel end "host.docker.internal:18080" */
+    public static function install(string $host = 'akaunting.pcfix.test'): self
     {
         $fake = new self();
         $fake->taxes = [
@@ -51,7 +65,7 @@ class FakeAkaunting
             8 => ['id' => 8, 'name' => 'VAT incl', 'rate' => 12.0, 'type' => 'inclusive', 'enabled' => true],
         ];
 
-        Http::fake(['akaunting.pcfix.test/*' => fn (Request $r) => $fake->handle($r)]);
+        Http::fake([$host . '/*' => fn (Request $r) => $fake->handle($r)]);
 
         return $fake;
     }
@@ -63,6 +77,23 @@ class FakeAkaunting
 
     public function handle(Request $r)
     {
+        $host = parse_url($r->url(), PHP_URL_HOST) . ':' . parse_url($r->url(), PHP_URL_PORT);
+
+        if ($this->tunnel === 'down') {
+            return Http::failedConnection("cURL error 7: Failed to connect to {$host} after 0 ms: Couldn't connect to server");
+        }
+
+        if ($this->tunnel === 'remote_down') {
+            return Http::failedConnection('cURL error 52: Empty reply from server');
+        }
+
+        $sentHost = $r->header('Host')[0] ?? '';
+
+        if ($this->trustedHost !== null && $sentHost !== $this->trustedHost) {
+            return Http::response(['message' => 'Untrusted Host "' . $sentHost . '".', 'status_code' => 500], 500);
+        }
+
+        $this->company = (int) ($r->header('X-Company')[0] ?? 0);
         $method = $r->method();
         $parts = parse_url($r->url());
         $path = trim(substr($parts['path'], strlen('/api/')), '/');
@@ -73,6 +104,14 @@ class FakeAkaunting
         foreach ($this->failures as $i => [$m, $re, $status, $payload]) {
             if ($m === $method && preg_match($re, $path)) {
                 unset($this->failures[$i]);
+
+                if ($status === 'dropped') {
+                    // The tunnel drops after Akaunting applied the request: the write
+                    // exists, the response is lost (cURL 56 on the billing side).
+                    $this->handle($r);
+
+                    return Http::failedConnection('cURL error 56: Recv failure: Connection reset by peer');
+                }
 
                 return $status === 'timeout'
                     ? Http::failedConnection('cURL error 28: Operation timed out after 30001 milliseconds')
@@ -183,13 +222,13 @@ class FakeAkaunting
                 return Http::response(['message' => 'No query results for model [App\\Models\\Document\\Document].', 'status_code' => 404], 404);
             }
 
-            $this->documents[(int) $id] = array_merge(['id' => (int) $id], $body);
+            $this->documents[(int) $id] = array_merge(['id' => (int) $id, 'company_id' => $this->company], $body);
 
             return Http::response(['data' => $this->resource($this->documents[(int) $id])]);
         }
 
         $id = ++$this->seq;
-        $this->documents[$id] = array_merge(['id' => $id], $body);
+        $this->documents[$id] = array_merge(['id' => $id, 'company_id' => $this->company], $body);
 
         return Http::response(['data' => $this->resource($this->documents[$id])], 201);
     }
@@ -223,7 +262,7 @@ class FakeAkaunting
                 return $this->noQueryResults('Banking\\Transaction', $id);
             }
 
-            $this->transactions[(int) $id] = array_merge(['id' => (int) $id], $body);
+            $this->transactions[(int) $id] = array_merge(['id' => (int) $id, 'company_id' => $this->company], $body);
 
             return Http::response(['data' => $this->transactions[(int) $id]], 201);
         }
@@ -254,7 +293,7 @@ class FakeAkaunting
     private function created(array &$store, array $body)
     {
         $id = ++$this->seq;
-        $store[$id] = array_merge(['id' => $id], $body);
+        $store[$id] = array_merge(['id' => $id, 'company_id' => $this->company], $body);
 
         return Http::response(['data' => $store[$id]], 201);
     }

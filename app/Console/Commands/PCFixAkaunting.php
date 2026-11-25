@@ -102,16 +102,34 @@ class PCFixAkaunting extends Command
         $this->line('  taxes: ' . ($taxes ? collect($taxes)->map(fn ($id, $k) => "{$k}=#{$id}")->implode(', ') : '(none: taxed invoices stop the sync)') . ($inclusive ? '; inclusive: ' . collect($inclusive)->map(fn ($id, $k) => "{$k}=#{$id}")->implode(', ') : ''));
 
         if ($client->configurationErrors()) {
-            $this->error('The connection settings are incomplete or not HTTPS: no request was sent.');
+            $this->error('The connection settings are incomplete, or neither HTTPS nor the SSH tunnel: no request was sent.');
 
             return self::FAILURE;
         }
 
+        $this->line('Transport: ' . ($client->viaTunnel() ? 'SSH tunnel, local end ' . $client->endpoint() : 'direct to ' . $client->baseUrl())
+            . '   Host header: ' . ($client->hostHeader() ?? '(from URL)') . '   X-Company: ' . config('pcfix.akaunting.company_id'));
+
         try {
             $client->get('ping');
-            $this->info('  ✓ Authenticated (Basic auth, X-Company accepted)');
+            if ($client->viaTunnel()) {
+                $this->info('  ✓ SSH tunnel up, Akaunting API answering');
+            }
+            $this->info('  ✓ Authenticated (Basic auth: API Key / API Token accepted by GET /api/ping)');
+            $company = $client->companyCheck();   // ping alone does not prove access to the company
+            $this->info('  ✓ Company #' . $company['company_id'] . ' accessible (X-Company header, customer scope)'
+                . ($company['verified_rows'] ? '; returned data belongs to company #' . $company['company_id'] : '; no customer yet to confirm company_id from data'));
         } catch (AkauntingException $e) {
             $this->report(false, $e->getMessage(), $ok);
+            $this->line(match ($e->kind) {
+                AkauntingException::KIND_TUNNEL_UNAVAILABLE => '  → Start or check the tunnel on the billing host: sudo systemctl status akaunting-tunnel',
+                AkauntingException::KIND_API_UNAVAILABLE => '  → The tunnel answered but Akaunting did not: ask the Akaunting administrator whether Akaunting is running.',
+                AkauntingException::KIND_TIMEOUT => '  → Timed out: check the tunnel (journalctl -u akaunting-tunnel) and AKAUNTING_TIMEOUT.',
+                AkauntingException::KIND_AUTH_FAILED => '  → Check AKAUNTING_API_KEY (integration user email) / AKAUNTING_API_TOKEN (its generated password) with the Akaunting administrator.',
+                null => str_contains($e->getMessage(), 'AKAUNTING_HOST_HEADER') ? '  → Set AKAUNTING_HOST_HEADER to the host Akaunting trusts (agreed: 52.63.128.244).' : '',
+                AkauntingException::KIND_FORBIDDEN => '  → Ask the Akaunting administrator to give the integration user read-api and customer permissions in company #' . config('pcfix.akaunting.company_id') . ' (X-Company).',
+                default => '',
+            });
 
             return self::FAILURE;
         }
