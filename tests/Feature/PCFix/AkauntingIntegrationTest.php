@@ -220,6 +220,35 @@ class AkauntingIntegrationTest extends TestCase
         $this->sync()->syncClient($client);
     }
 
+    public function test_previously_queued_akaunting_events_stay_pending_while_disabled(): void
+    {
+        config(['pcfix.akaunting.enabled' => false]);
+        $invoice = $this->issued($this->customer());
+        $row = new IntegrationEvent();
+        $row->company_id = $this->company->id;
+        $row->uuid = (string) \Illuminate\Support\Str::uuid();
+        $row->event = 'invoice.updated';
+        $row->target = 'akaunting';
+        $row->payload = [];
+        $row->status = 'pending';
+        $row->attempts = 0;
+        $row->next_attempt_at = now()->subMinute();
+        $row->subject_type = 'Invoice';
+        $row->subject_id = $invoice->id;
+        $row->save();
+
+        $this->assertSame([0, 0], IntegrationHub::deliverDue());
+        $this->assertFalse(IntegrationHub::deliver($row->fresh()));
+        $this->assertSame('pending', $row->fresh()->status);
+        $this->assertSame(0, (int) $row->fresh()->attempts);
+
+        $row->forceFill(['status' => 'failed', 'attempts' => 3])->save();
+        $this->assertFalse(IntegrationHub::retry($row->fresh()));
+        $this->assertSame('failed', $row->fresh()->status);
+        $this->assertSame(3, (int) $row->fresh()->attempts);
+        Http::assertNothingSent();
+    }
+
     /** 18, 19. Missing credentials / company id; plain HTTP refused before any request */
     public function test_missing_credentials_company_or_https_stop_before_any_request(): void
     {
@@ -1114,6 +1143,45 @@ class AkauntingIntegrationTest extends TestCase
         $this->assertSame(0, \Illuminate\Support\Facades\Artisan::call('pcfix:akaunting', ['action' => 'backfill', '--company' => $this->company->id]), \Illuminate\Support\Facades\Artisan::output());
         $this->assertSame([$posts, $puts], [$fake->count('POST', '#.*#'), $fake->count('PUT', '#.*#')]);
         $this->assertSame([], $fake->violations);
+    }
+
+    public function test_targeted_backfill_dry_run_selects_only_requested_invoice_and_excludes_drafts(): void
+    {
+        config(['pcfix.akaunting.enabled' => false]);
+        $client = $this->customer();
+        $target = $this->issued($client);
+        $this->issued($client);
+        $draft = $this->taxedInvoice($client);
+        $this->withoutMockingConsoleOutput();
+
+        $code = \Illuminate\Support\Facades\Artisan::call('pcfix:akaunting', [
+            'action' => 'backfill',
+            '--company' => $this->company->id,
+            '--entity' => 'invoices',
+            '--invoice' => $target->id,
+            '--dry-run' => true,
+        ]);
+        $out = \Illuminate\Support\Facades\Artisan::output();
+
+        $this->assertSame(0, $code, $out);
+        $this->assertStringContainsString("Target invoice #{$target->number}", $out);
+        $this->assertStringContainsString('invoices: 1', $out);
+        $this->assertSame(0, AkauntingLink::query()->count());
+        $this->assertSame(0, count(Http::recorded()));
+
+        $code = \Illuminate\Support\Facades\Artisan::call('pcfix:akaunting', [
+            'action' => 'backfill',
+            '--company' => $this->company->id,
+            '--entity' => 'invoices',
+            '--invoice' => $draft->id,
+            '--dry-run' => true,
+        ]);
+        $out = \Illuminate\Support\Facades\Artisan::output();
+
+        $this->assertSame(0, $code, $out);
+        $this->assertStringContainsString('is draft', $out);
+        $this->assertSame(0, AkauntingLink::query()->count());
+        Http::assertNothingSent();
     }
 
     public function test_check_command_verifies_connection_and_mappings_before_enabling(): void

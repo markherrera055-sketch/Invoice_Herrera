@@ -34,6 +34,7 @@ class PCFixAkaunting extends Command
         {action : check | backfill | retry}
         {--company= : Invoice Ninja company id (required when there is more than one company)}
         {--entity=all : customers | invoices | payments | all}
+        {--invoice= : only this invoice id (requires --entity=invoices)}
         {--since= : only records dated on or after this date (Y-m-d)}
         {--chunk=100 : records per batch}
         {--limit=0 : stop after this many records per entity (0 = no limit)}
@@ -167,6 +168,23 @@ class PCFixAkaunting extends Command
 
     private function backfill(): int
     {
+        $entity = (string) $this->option('entity');
+        $invoiceId = $this->option('invoice');
+
+        if ($invoiceId !== null) {
+            if ($entity !== 'invoices') {
+                $this->error('--invoice can only be used with --entity=invoices.');
+
+                return self::INVALID;
+            }
+
+            if (! ctype_digit((string) $invoiceId) || (int) $invoiceId < 1) {
+                $this->error('--invoice must be a positive Invoice Ninja invoice id.');
+
+                return self::INVALID;
+            }
+        }
+
         $company = $this->company();
 
         if (! $company) {
@@ -184,7 +202,6 @@ class PCFixAkaunting extends Command
             return self::FAILURE;
         }
 
-        $entity = (string) $this->option('entity');
         $since = $this->option('since');
 
         if ($since && ! preg_match('/^\d{4}-\d{2}-\d{2}$/', $since)) {
@@ -203,6 +220,33 @@ class PCFixAkaunting extends Command
         if (in_array($entity, ['all', 'invoices'], true)) {
             $q = Invoice::query()->where('company_id', $company->id)->where('is_deleted', false)
                 ->whereIn('status_id', [Invoice::STATUS_SENT, Invoice::STATUS_PARTIAL, Invoice::STATUS_PAID]);
+
+            if ($invoiceId !== null) {
+                $target = Invoice::query()->where('company_id', $company->id)
+                    ->where('id', (int) $invoiceId)->where('is_deleted', false)->first();
+
+                if (! $target) {
+                    $this->error("Invoice #{$invoiceId} not found in company #{$company->id}.");
+
+                    return self::FAILURE;
+                }
+
+                if (! in_array((int) $target->status_id, [Invoice::STATUS_SENT, Invoice::STATUS_PARTIAL, Invoice::STATUS_PAID], true)) {
+                    $status = match ((int) $target->status_id) {
+                        Invoice::STATUS_DRAFT => 'draft',
+                        Invoice::STATUS_CANCELLED => 'cancelled',
+                        Invoice::STATUS_REVERSED => 'reversed',
+                        default => 'not issued',
+                    };
+                    $this->warn("Invoice #{$target->number} is {$status}; only sent, partial, or paid invoices are eligible. No sync attempted.");
+
+                    return $dry ? self::SUCCESS : self::FAILURE;
+                }
+
+                $q->whereKey($target->id);
+                $this->line("Target invoice #{$target->number} (id {$target->id}).");
+            }
+
             $this->syncEntity($company->id, 'invoices', 'invoice', $q, $dry, fn (Invoice $i) => $sync->syncInvoice($i), null, 'date');
         }
 

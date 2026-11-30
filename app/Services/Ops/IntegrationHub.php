@@ -179,6 +179,10 @@ class IntegrationHub
             return true;
         }
 
+        if (self::akauntingDeliveryDisabled($row)) {
+            return false;
+        }
+
         if (self::driverOf($row->target)) {
             return self::deliverWithDriver($row);
         }
@@ -275,10 +279,15 @@ class IntegrationHub
         $ok = 0;
         $bad = 0;
 
-        IntegrationEvent::query()
+        $query = IntegrationEvent::query()
             ->where('status', 'pending')
-            ->where(fn ($q) => $q->whereNull('next_attempt_at')->orWhere('next_attempt_at', '<=', now()))
-            ->orderBy('id')
+            ->where(fn ($q) => $q->whereNull('next_attempt_at')->orWhere('next_attempt_at', '<=', now()));
+
+        if (! AkauntingSync::enabled()) {
+            $query->where('target', '!=', 'akaunting');
+        }
+
+        $query->orderBy('id')
             ->limit($limit)
             ->get()
             ->each(function (IntegrationEvent $row) use (&$ok, &$bad) {
@@ -295,6 +304,10 @@ class IntegrationHub
             return true;
         }
 
+        if (self::akauntingDeliveryDisabled($row)) {
+            return false;
+        }
+
         if (! $row->url && ! self::driverOf($row->target)) {
             return false; // no target was configured when the event happened
         }
@@ -305,5 +318,10 @@ class IntegrationHub
         $row->save();
 
         return self::deliver($row);
+    }
+
+    private static function akauntingDeliveryDisabled(IntegrationEvent $row): bool
+    {
+        return self::driverOf($row->target) === 'akaunting' && ! AkauntingSync::enabled();
     }
 }
