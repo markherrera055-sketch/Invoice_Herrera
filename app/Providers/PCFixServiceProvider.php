@@ -52,6 +52,12 @@ class PCFixServiceProvider extends ServiceProvider
             $schedule = $this->app->make(Schedule::class);
             $schedule->command('pcfix:daily')->dailyAt('08:00')->name('pcfix-daily')->withoutOverlapping();
             $schedule->command('pcfix:integrations')->everyFiveMinutes()->name('pcfix-integrations')->withoutOverlapping();
+            $interval = max(1, min(60, (int) config('pcfix.odoo.sync_interval', 5)));
+            $schedule->command('pcfix:odoo sync')
+                ->cron($interval === 60 ? '0 * * * *' : '*/' . $interval . ' * * * *')
+                ->name('pcfix-odoo-sync')
+                ->withoutOverlapping()
+                ->when(fn () => (bool) config('pcfix.odoo.enabled'));
         });
 
         if (! $this->app->routesAreCached()) {
@@ -67,6 +73,7 @@ class PCFixServiceProvider extends ServiceProvider
                 \App\Console\Commands\PCFixDaily::class,
                 \App\Console\Commands\PCFixIntegrations::class,
                 \App\Console\Commands\PCFixAkaunting::class,
+                \App\Console\Commands\PCFixOdoo::class,
             ]);
         }
     }

@@ -26,7 +26,7 @@ class PaymentRecorder
     public function __construct(private ReceiptService $receipts) {}
 
     /**
-     * @param array{amount: float, method: string, transaction_reference?: ?string, date?: ?string, notes?: ?string, email_receipt?: bool} $data
+     * @param array{amount: float, method: string, transaction_reference?: ?string, date?: ?string, notes?: ?string, email_receipt?: bool, amount_precision?: int} $data
      *
      * @return array{0: Payment, 1: bool} [payment, created]
      */
@@ -46,8 +46,9 @@ class PaymentRecorder
 
         // Serialise recording for the same reference (double clicks, API retries).
         $lock = Cache::lock('pcfix-payment:' . $invoice->company_id . ':' . ($reference ?: 'inv' . $invoice->id), 15);
+        $precision = max(0, min(6, (int) ($data['amount_precision'] ?? 2)));
 
-        return $lock->block(10, function () use ($invoice, $by, $data, $method, $reference) {
+        return $lock->block(10, function () use ($invoice, $by, $data, $method, $reference, $precision) {
             if ($reference !== '' && ($existing = $this->findByReference($invoice->company_id, $reference))) {
                 if (! $existing->invoices->contains('id', $invoice->id)) {
                     throw ValidationException::withMessages(['transaction_reference' => "Reference {$reference} was already used for payment {$existing->number} on another invoice."]);
@@ -62,14 +63,14 @@ class PaymentRecorder
                 throw ValidationException::withMessages(['invoice' => "Invoice {$invoice->number} is not open for payment."]);
             }
 
-            $amount = round((float) $data['amount'], 2);
+            $amount = round((float) $data['amount'], $precision);
 
             if ($amount <= 0) {
                 throw ValidationException::withMessages(['amount' => 'The amount must be greater than zero.']);
             }
 
-            if ($amount > round((float) $invoice->balance, 2)) {
-                throw ValidationException::withMessages(['amount' => 'The amount exceeds the invoice balance of ' . number_format((float) $invoice->balance, 2) . '.']);
+            if ($amount > round((float) $invoice->balance, $precision)) {
+                throw ValidationException::withMessages(['amount' => 'The amount exceeds the invoice balance of ' . number_format((float) $invoice->balance, $precision) . '.']);
             }
 
             $payment = ReceiptService::withoutAutoIssue(fn () => app(PaymentRepository::class)->save([

@@ -171,6 +171,28 @@ return [
     /* External systems that may own billing jobs (external_system values). */
     'external_systems' => ['service', 'ordering', 'sales', 'manual'],
 
+    /*
+     * Read-only Odoo POS import. Plain HTTP is accepted only when the URL is
+     * the local endpoint of an explicitly configured SSH tunnel.
+     */
+    'odoo' => [
+        'url' => env('ODOO_URL', ''),
+        'database' => env('ODOO_DB', ''),
+        'username' => env('ODOO_USERNAME', ''),
+        'api_key' => env('ODOO_API_KEY', ''),
+        'enabled' => (bool) env('ODOO_ENABLED', false),
+        'sync_interval' => (int) env('ODOO_SYNC_INTERVAL', 5),
+        'company_id' => env('ODOO_COMPANY_ID'),
+        'invoice_ninja_company_id' => env('ODOO_INVOICE_NINJA_COMPANY_ID'),
+        'ssh_tunnel' => (bool) env('ODOO_SSH_TUNNEL', false),
+        'timeout' => (int) env('ODOO_TIMEOUT', 20),
+        'batch_size' => (int) env('ODOO_BATCH_SIZE', 100),
+        'walk_in_name' => env('ODOO_WALK_IN_NAME', 'Odoo POS Walk-in Customer'),
+        // Optional explicit "odoo payment-method id:pcfix method" pairs.
+        'payment_method_map' => env('ODOO_PAYMENT_METHOD_MAP', ''),
+        'akaunting_duplicate_check_confirmed' => (bool) env('ODOO_AKAUNTING_DUPLICATE_CHECKED', false),
+    ],
+
     /* ---------------- Role based access control ---------------- */
 
     'abilities' => [
